@@ -26,6 +26,17 @@ body=body.replace(needle,'''
 needle='            if (!meter.Fits()) return set_error(serror, SCRIPT_ERR_VAROP_COUNT);\n        }\n    } catch (...) {'
 assert body.count(needle)==1
 body=body.replace(needle,needle.split('\n')[0]+'''
+            if(profile_opcodes) {
+                varops::Budget copy{varops_budget.Remaining()};
+                (void)meter.Spend(copy);
+                const uint64_t cost=varops_budget.Remaining()-copy.Remaining();
+                opcode_costs[static_cast<unsigned char>(opcode)]+=cost-execution_cost;
+                execution_cost=cost;
+                if(opcode==OP_SHA256) {
+                    auto& digest=sha256_outputs.emplace_back();
+                    std::copy_n(stack.Top().data(),digest.size(),digest.begin());
+                }
+            }
             while(stage_snapshots.size()<stage_ends.size() && static_cast<uint64_t>(pc-unrolled.begin())>=stage_ends[stage_snapshots.size()]) {
                 varops::Budget remaining{varops_budget.Remaining()};
                 (void)meter.Spend(remaining);

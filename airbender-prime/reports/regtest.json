@@ -1,0 +1,39 @@
+{
+  "funding_txid": "2ca38a6dca4fbca1d6ca23e29958346cff0ef7b7b9f727e982d45a4a65d6dc32",
+  "tapleaf_0xc2": "active",
+  "spends": [
+    {
+      "policy": {
+        "txid": "b2bfc6c034232acf39ab98da004a82b355459e9a3f4901f1d6b0e4df73b656d2",
+        "wtxid": "00a0060ad60f65e97b623d536d62feac5e549d21c21270fbccf2a0c55e55f7c4",
+        "allowed": true,
+        "vsize_adjusted": 49614,
+        "vsize": 49614,
+        "vsize_bip141": 49614,
+        "fees": {
+          "base": 0.002,
+          "effective-feerate": 4.031e-05,
+          "effective-includes": [
+            "00a0060ad60f65e97b623d536d62feac5e549d21c21270fbccf2a0c55e55f7c4"
+          ]
+        }
+      },
+      "mined_in": "069b59cbb8efb796dd6c94471cc910bfb5498accc5d1d3062a7eb71555947a65",
+      "weight": 198456,
+      "changed_witness": {
+        "txid": "b2bfc6c034232acf39ab98da004a82b355459e9a3f4901f1d6b0e4df73b656d2",
+        "wtxid": "9e1bfa225591f22499a0e1d4cf9a01137740fb57e3eb4963208ecfb8b7323907",
+        "allowed": false,
+        "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_NUMEQUALVERIFY operation)",
+        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_NUMEQUALVERIFY operation), input 0 of b2bfc6c034232acf39ab98da004a82b355459e9a3f4901f1d6b0e4df73b656d2 (wtxid 9e1bfa225591f22499a0e1d4cf9a01137740fb57e3eb4963208ecfb8b7323907), spending 2ca38a6dca4fbca1d6ca23e29958346cff0ef7b7b9f727e982d45a4a65d6dc32:0"
+      },
+      "changed_amount": {
+        "txid": "93562dd87b7eeccfaf2cfa56fd209e86a999c6907a104a98d2b71e4139bb50a4",
+        "wtxid": "d82a27ea38ffc1c9625f1eccac7bee31215fc16c310f1a717700df6a495d01eb",
+        "allowed": false,
+        "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
+        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of 93562dd87b7eeccfaf2cfa56fd209e86a999c6907a104a98d2b71e4139bb50a4 (wtxid d82a27ea38ffc1c9625f1eccac7bee31215fc16c310f1a717700df6a495d01eb), spending 2ca38a6dca4fbca1d6ca23e29958346cff0ef7b7b9f727e982d45a4a65d6dc32:0"
+      }
+    }
+  ]
+}

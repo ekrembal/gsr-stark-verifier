@@ -185,9 +185,11 @@ def bundle(tx):
     return {"script": stack[-2].hex(), "witness": [v.hex() for v in stack[:-2]]}
 
 
-def meter(tx, prevout):
+def meter(tx, prevout, *, profile_opcodes=False):
     b = bundle(tx)
     req = meter_request(b, tx, prevout.nValue)
+    if profile_opcodes:
+        req["profile_opcodes"] = True
     # transaction.meter_request assumes a one-leaf tree. Supply the actual spent
     # scriptPubKey, which includes the state sibling for the second input.
     req["spent_outputs"][0]["script_pub_key"] = prevout.scriptPubKey.hex()

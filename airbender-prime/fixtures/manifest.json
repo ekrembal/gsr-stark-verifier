@@ -1,0 +1,16 @@
+{
+  "guest": "examples/basic_fibonacci/app.bin",
+  "guestSHA256": "09f30460f342923e6ceff08762d06d51df35203bbeded55da9b429a27190aec7",
+  "guestCycles": 102,
+  "compressionCycles": 2749868,
+  "compressionFixture": "fixtures/chains/pessimistic_conjecture/compression.json.zlib",
+  "inputSHA256": "6a112c51042bb4ed0fb9d2a7f018b5ec44e95cf15f7cc0bbaa2e79170e9e189e",
+  "compressionAndChainUnchanged": true,
+  "verifiedMark": "90000000000000000000000000000000000000000000000000000000000000001a85aa9a9ad1f37f2af3783005957a4604c50683771a4fda64812d73c5d8c051",
+  "proofSHA256": "db2e4ba0b0d2f722092e904f6f37cbb66603f7c53ccfc51226e8fd40c2d22651",
+  "payloadBytes": 131912,
+  "gkrBytes": 20262,
+  "whirBytes": 111650,
+  "bundleBytes": 597920,
+  "scheduleSHA256": "ba5c57314a402b116f4bd02e827082de2be82781fa91c6f44f52e1933afb8b02"
+}

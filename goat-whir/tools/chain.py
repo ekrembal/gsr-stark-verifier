@@ -58,7 +58,7 @@ def authenticate_state():
     )
 
 
-def lock_successor(leaf_hash):
+def lock_successor(leaf_hash, *, amount=AMOUNT - FEE):
     # TapBranch sorts its children lexicographically. Compare reversed digests
     # as unsigned little-endian integers, leaving the hashes themselves intact.
     s = state_leaf().data(leaf_hash).op("2DUP")
@@ -83,7 +83,7 @@ def lock_successor(leaf_hash):
                 "SHA256",
                 NUMS,
                 "TWEAKADD",
-                (AMOUNT - FEE).to_bytes(8, "little") + b"\x22\x51\x20",
+                amount.to_bytes(8, "little") + b"\x22\x51\x20",
                 "SWAP",
                 "CAT",
                 OUTPUTS,

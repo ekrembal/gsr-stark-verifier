@@ -57,7 +57,7 @@ def flip(tx, item):
     return changed
 
 
-def regtest(verifier, proof):
+def regtest(verifier, proof, *, build=BUILD, port=19562):
     def rpc(method, *args):
         proc = subprocess.run(
             [binaries / "bitcoin-cli", *options, "-rpcwait", "-rpcwaittimeout=30", "-stdin", method],
@@ -77,8 +77,8 @@ def regtest(verifier, proof):
         return rpc("testmempoolaccept", [tx.serialize().hex()])[0]
 
     binaries = BITCOIN_BUILD / "bin"
-    with tempfile.TemporaryDirectory(dir=BUILD) as directory:
-        options = ["-regtest", f"-datadir={directory}", "-rpcport=19562"]
+    with tempfile.TemporaryDirectory(dir=build) as directory:
+        options = ["-regtest", f"-datadir={directory}", f"-rpcport={port}"]
         node = subprocess.Popen(
             [
                 binaries / "bitcoind",
@@ -113,7 +113,7 @@ def regtest(verifier, proof):
                 if not good["allowed"] or any(v["allowed"] for v in bad):
                     raise RuntimeError(f"unexpected policy results: {good}, {bad}")
                 raw = tx.serialize().hex()
-                (BUILD / f"regtest-{n + 1}.hex").write_text(raw + "\n")
+                (build / f"regtest-{n + 1}.hex").write_text(raw + "\n")
                 txid = rpc("sendrawtransaction", raw)
                 mined = rpc("generatetoaddress", 1, address)[0]
                 if txid not in rpc("getblock", mined)["tx"]:

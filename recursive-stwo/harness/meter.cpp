@@ -13,6 +13,11 @@ struct Measurements {
     uint64_t sha256_bytes=0, peak_entries=0, peak_payload=0, peak_element=0;
     uint64_t pc=0;
 } measurements;
+// Optional cost profile. Snapshot the interpreter's meter only on request.
+bool profile_opcodes=false;
+std::array<uint64_t,256> opcode_costs{};
+uint64_t execution_cost=0;
+std::vector<std::array<unsigned char,32>> sha256_outputs;
 std::vector<uint64_t> stage_ends;
 std::vector<std::pair<Measurements,uint64_t>> stage_snapshots;
 #include "interpreter-instrumented.cpp"
@@ -30,6 +35,7 @@ int main(int argc, char** argv) {
     std::string input((std::istreambuf_iterator<char>(stream)), {});
     UniValue request;
     if(!request.read(input)) return 2;
+    profile_opcodes=!request["profile_opcodes"].isNull() && request["profile_opcodes"].get_bool();
     const auto raw=ParseHex(request["script"].get_str());
     CScript script(raw.begin(),raw.end());
     // The interpreter runs the unrolled script. Record the unrolled and committed offsets of every main-script
@@ -120,6 +126,20 @@ int main(int argc, char** argv) {
     result.pushKV("final_stack_exact_true",final_stack==std::vector<valtype>{{1}});
     for(size_t i=0;i<256;++i) if(measurements.opcodes[i]) counts.pushKV(GetOpName(opcodetype(i))+"_"+std::to_string(i),measurements.opcodes[i]);
     for(size_t i=stack.size()>12?stack.size()-12:0;i<stack.size();++i) top.push_back(HexStr(stack.GetStack()[i]));
+    if(profile_opcodes && ok) {
+        UniValue costs(UniValue::VOBJ);
+        for(size_t i=0;i<256;++i) if(opcode_costs[i]) {
+            costs.pushKV(GetOpName(opcodetype(i))+"_"+std::to_string(i),opcode_costs[i]);
+        }
+        result.pushKV("opcode_varops",costs);
+        // Commit to all SHA outputs with multiplicity, independent of call scheduling.
+        std::sort(sha256_outputs.begin(),sha256_outputs.end());
+        CSHA256 transcript;
+        for(const auto& digest:sha256_outputs) transcript.Write(digest.data(),digest.size());
+        std::array<unsigned char,32> commitment;
+        transcript.Finalize(commitment.data());
+        result.pushKV("sha256_multiset",HexStr(commitment));
+    }
     result.pushKV("opcodes",counts);result.pushKV("stack_top",top);
     UniValue stages(UniValue::VARR);
     uint64_t prior_cost=0,prior_hashes=0;

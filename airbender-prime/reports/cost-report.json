@@ -1,0 +1,54 @@
+{
+  "node_commit": "ad6c16ff0214014023ff2a81504048a8850a1c1c",
+  "proof_bytes": 131912,
+  "proof_sha256": "db2e4ba0b0d2f722092e904f6f37cbb66603f7c53ccfc51226e8fd40c2d22651",
+  "statement_hex": "90000000000000000000000000000000000000000000000000000000000000001a85aa9a9ad1f37f2af3783005957a4604c50683771a4fda64812d73c5d8c051",
+  "funding_script_pubkey": "512096b9fd3444aaeb5179c9bf72c4390e0cfa5a4470d4e750cdcda58acaca668c0f",
+  "transaction_weight": 198456,
+  "budget": 1984060000,
+  "varops": 657655904,
+  "unrolled_bytes": 909483,
+  "macro_references": 104961,
+  "peak_entries": 6875,
+  "peak_payload_bytes": 139282,
+  "peak_element_bytes": 12800,
+  "sha256_calls": 3838,
+  "script_bytes": 56880,
+  "script_sha256": "14e3ba5b2a12bc7138c6f27452c13f46b6564027aa0a4c8aad5f1d3686f0616d",
+  "witness_items": 6809,
+  "witness_payload_bytes": 134349,
+  "limits": {
+    "standard_weight": true,
+    "varops": true,
+    "unrolled": true,
+    "stack": true,
+    "element": true,
+    "no_op_success": true,
+    "verified": true
+  },
+  "vsize_bip141": 49614,
+  "sha256_multiset": "624635de394eadd3ccc2a7c09b483b83c546f30f80fe482194346ab520461363",
+  "sha256_input_bytes": 283628,
+  "sha256_varops": 25415492,
+  "arithmetic_varops": 185962952,
+  "arithmetic": {
+    "OP_ADD_147": {
+      "count": 16735,
+      "varops": 41022224
+    },
+    "OP_SUB_148": {
+      "count": 1009,
+      "varops": 1323680
+    },
+    "OP_MUL_149": {
+      "count": 21804,
+      "varops": 76067640
+    },
+    "OP_MOD_151": {
+      "count": 17816,
+      "varops": 67549408
+    }
+  },
+  "execution_varops": 518780722,
+  "non_opcode_varops": 138875182
+}

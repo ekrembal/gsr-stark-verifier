@@ -1,0 +1,1558 @@
+From 4afe2deabff9febc9dd6601f8a7f77bb06fdd72b Mon Sep 17 00:00:00 2001
+From: Ekrem BAL <mail.ekrembal@gmail.com>
+Date: Mon, 21 Dec 2026 18:54:06 +0300
+Subject: [PATCH] feat(prover): add a CPU SHA-256 final wrap and reference
+ checks
+
+---
+ execution_prover/src/prover/lifecycle.rs      |  48 ++-
+ prover/Cargo.toml                             |   1 +
+ prover/src/gkr/whir/coset_commit.rs           |   5 +-
+ .../keccak256_for_everything_tree.rs          |  20 +-
+ .../src/merkle_trees/keccak256_hash_leafs.rs  |  12 +-
+ prover_pipeline/Cargo.toml                    |   3 +
+ prover_pipeline/src/l1_wrap.rs                |  65 ++++
+ prover_pipeline/src/lib.rs                    |   6 +
+ prover_pipeline/src/test_scratch.rs           |  64 ++++
+ tools/cli/Cargo.toml                          |   1 +
+ tools/sha256-l1/.gitignore                    |   2 +
+ tools/sha256-l1/README.md                     |  53 ++++
+ tools/sha256-l1/check_bundle.py               |  52 ++++
+ tools/sha256-l1/costs.py                      | 161 ++++++++++
+ tools/sha256-l1/measure.mjs                   | 103 +++++++
+ tools/sha256-l1/package-lock.json             | 288 ++++++++++++++++++
+ tools/sha256-l1/package.json                  |  10 +
+ tools/sha256-l1/schedule.json                 |  13 +
+ transcript/Cargo.toml                         |   2 +
+ transcript/src/keccak256.rs                   |  34 ++-
+ transcript/src/lib.rs                         |   8 +
+ verifier_evm/Cargo.toml                       |   3 +
+ verifier_evm/src/encoding/digest.rs           |   5 +-
+ verifier_evm/src/generator/assemble.rs        |  19 ++
+ verifier_evm/tests/common/mod.rs              |   1 +
+ verifier_evm/tests/common/pow.rs              |   5 +-
+ verifier_evm/tests/sha256_l1.rs               | 131 ++++++++
+ 27 files changed, 1076 insertions(+), 39 deletions(-)
+ create mode 100644 prover_pipeline/src/test_scratch.rs
+ create mode 100644 tools/sha256-l1/.gitignore
+ create mode 100644 tools/sha256-l1/README.md
+ create mode 100644 tools/sha256-l1/check_bundle.py
+ create mode 100644 tools/sha256-l1/costs.py
+ create mode 100644 tools/sha256-l1/measure.mjs
+ create mode 100644 tools/sha256-l1/package-lock.json
+ create mode 100644 tools/sha256-l1/package.json
+ create mode 100644 tools/sha256-l1/schedule.json
+ create mode 100644 verifier_evm/tests/sha256_l1.rs
+
+diff --git a/execution_prover/src/prover/lifecycle.rs b/execution_prover/src/prover/lifecycle.rs
+index 7d6a347..1fa6340 100644
+--- a/execution_prover/src/prover/lifecycle.rs
++++ b/execution_prover/src/prover/lifecycle.rs
+@@ -20,6 +20,19 @@ impl<B: ExecutionBackend> ExecutionProver<B> {
+
+     pub fn with_configuration(
+         configuration: ExecutionProverConfiguration<B::Configuration>,
++    ) -> Self {
++        Self::initialize(configuration, true)
++    }
++
++    /// Standalone final wrapping needs only the Proth120 program setup.
++    /// Use this constructor only with an L1Wrap registration and prove_l1_wrap.
++    pub fn for_l1_wrap(configuration: ExecutionProverConfiguration<B::Configuration>) -> Self {
++        Self::initialize(configuration, false)
++    }
++
++    fn initialize(
++        configuration: ExecutionProverConfiguration<B::Configuration>,
++        prepare_baby_bear: bool,
+     ) -> Self {
+         let soundness_mode = configuration.soundness_mode;
+         let ExecutionProverConfiguration {
+@@ -88,23 +101,32 @@ impl<B: ExecutionBackend> ExecutionProver<B> {
+             }
+         });
+         let binary_holders = BTreeMap::new();
+-        info!("PROVER generating common precomputations");
+-        let common_precomputations =
+-            baby_bear::setup::prepare_common_circuits(backend.as_ref(), &worker, soundness_mode);
+-        let pending_setup_initialization = request_setup_initialization(
+-            backend.as_ref(),
+-            0,
+-            common_precomputations
+-                .iter()
+-                .map(|(circuit_type, precomputations)| (*circuit_type, precomputations.clone()))
+-                .collect(),
+-        );
+-        info!("PROVER setup requested");
++        let mut pending_setup_initializations = Vec::new();
++        let common_precomputations = if prepare_baby_bear {
++            info!("PROVER generating common precomputations");
++            let common = baby_bear::setup::prepare_common_circuits(
++                backend.as_ref(),
++                &worker,
++                soundness_mode,
++            );
++            pending_setup_initializations.push(request_setup_initialization(
++                backend.as_ref(),
++                0,
++                common
++                    .iter()
++                    .map(|(kind, pre)| (*kind, pre.clone()))
++                    .collect(),
++            ));
++            info!("PROVER setup requested");
++            common
++        } else {
++            BTreeMap::new()
++        };
+         Self {
+             configuration,
+             host_pool_allocation: Some(host_pool_allocation),
+             backend,
+-            pending_setup_initializations: vec![pending_setup_initialization],
++            pending_setup_initializations,
+             worker,
+             memory_holders_sender,
+             memory_holders_receiver,
+diff --git a/prover/Cargo.toml b/prover/Cargo.toml
+index fb50ea5..0b9c481 100644
+--- a/prover/Cargo.toml
++++ b/prover/Cargo.toml
+@@ -37,6 +37,7 @@ rand = { workspace = true, features = ["std", "thread_rng", "std_rng"]}
+ proptest = "1"
+
+ [features]
++sha256-l1 = ["transcript/sha256-l1"]
+ prover = ["worker", "fft", "cs/compiler", "transcript/pow", "riscv_transpiler", "proc-macro2", "quote", "serde_json", "serde_with", "sha3", "mmap-io"]
+ deterministic_pow = ["transcript/deterministic_pow"]
+ # Print logs related to timings only.
+diff --git a/prover/src/gkr/whir/coset_commit.rs b/prover/src/gkr/whir/coset_commit.rs
+index 657d8f4..75381c6 100644
+--- a/prover/src/gkr/whir/coset_commit.rs
++++ b/prover/src/gkr/whir/coset_commit.rs
+@@ -1476,7 +1476,8 @@ mod test {
+     /// (proving the recomputed leaf VALUES are correct).
+     #[test]
+     fn matches_monolithic_vp4() {
+-        use sha3::{Digest, Keccak256};
++        use sha3::Digest;
++        use transcript::L1Digest;
+         let worker = Worker::new_with_num_threads(4);
+         let (num_columns, trace_len_log2, lde_log2, first_fold_log2, cap_size) = (8, 8, 5, 2, 8);
+         let trace_len = 1usize << trace_len_log2;
+@@ -1531,7 +1532,7 @@ mod test {
+                 }
+             }
+             let mut out = [0u8; 32];
+-            out.copy_from_slice(Keccak256::digest(&pre).as_slice());
++            out.copy_from_slice(L1Digest::digest(&pre).as_slice());
+             let mut digest = core::array::from_fn(|i| {
+                 u32::from_be_bytes([out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]])
+             });
+diff --git a/prover/src/merkle_trees/keccak256_for_everything_tree.rs b/prover/src/merkle_trees/keccak256_for_everything_tree.rs
+index e0e2705..f5aa464 100644
+--- a/prover/src/merkle_trees/keccak256_for_everything_tree.rs
++++ b/prover/src/merkle_trees/keccak256_for_everything_tree.rs
+@@ -1,4 +1,6 @@
+-//! Keccak256 column-major Merkle tree over the `Proth120` field.
++//! Column-major Merkle tree over the `Proth120` field.
++//! With `sha256-l1`, SHA-256 takes the place of every Keccak invocation
++//! described below, retaining the same encoding, padding of child slots and prefix.
+ //!
+ //! This is a sibling of [`Blake2sU32MerkleTreeWithCap`](super::blake2s_for_everything_tree::Blake2sU32MerkleTreeWithCap)
+ //! that hashes with `keccak256` instead of Blake2s and packs leaf values the
+@@ -18,8 +20,9 @@ use crate::definitions::{LeafInclusionVerifier, MerkleTreeCap};
+ use blake2s_u32::AlignedSlice64;
+ use field::Proth120;
+ use non_determinism_source::U32WordNonDeterminismSource;
+-use sha3::{Digest, Keccak256};
++use sha3::Digest;
+ use std::alloc::Global;
++use transcript::L1Digest;
+
+ pub type Digest32 = [u32; KECCAK256_DIGEST_SIZE_U32_WORDS];
+
+@@ -38,7 +41,7 @@ fn compress_two_to_one(left: &Digest32, right: &Digest32) -> Digest32 {
+     input[..32].copy_from_slice(&keccak_digest_to_bytes(left));
+     input[32..].copy_from_slice(&keccak_digest_to_bytes(right));
+     let mut out = [0u8; 32];
+-    out.copy_from_slice(Keccak256::digest(input).as_slice());
++    out.copy_from_slice(L1Digest::digest(input).as_slice());
+     keccak_merkle_digest_from_bytes(out)
+ }
+
+@@ -274,7 +277,7 @@ impl<B: GoodAllocator> PathQueryable for Keccak256MerkleTreeWithCap<B> {
+ #[inline(always)]
+ fn keccak256_bytes(input: &[u8]) -> [u8; 32] {
+     let mut out = [0u8; 32];
+-    out.copy_from_slice(Keccak256::digest(input).as_slice());
++    out.copy_from_slice(L1Digest::digest(input).as_slice());
+     out
+ }
+
+@@ -380,7 +383,7 @@ mod test {
+
+     fn keccak(bytes: &[u8]) -> [u8; 32] {
+         let mut out = [0u8; 32];
+-        out.copy_from_slice(Keccak256::digest(bytes).as_slice());
++        out.copy_from_slice(L1Digest::digest(bytes).as_slice());
+         out
+     }
+
+@@ -392,8 +395,13 @@ mod test {
+
+     #[test]
+     fn digest_byte_convention_is_be_and_roundtrips() {
+-        // keccak256("") is a known vector.
+         let empty = keccak(&[]);
++        #[cfg(feature = "sha256-l1")]
++        assert_eq!(
++            hex_lower(&empty),
++            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
++        );
++        #[cfg(not(feature = "sha256-l1"))]
+         assert_eq!(
+             hex_lower(&empty),
+             "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+diff --git a/prover/src/merkle_trees/keccak256_hash_leafs.rs b/prover/src/merkle_trees/keccak256_hash_leafs.rs
+index 667b97b..585dc0e 100644
+--- a/prover/src/merkle_trees/keccak256_hash_leafs.rs
++++ b/prover/src/merkle_trees/keccak256_hash_leafs.rs
+@@ -1,5 +1,6 @@
+-//! Keccak256 leaf hashing over the `Proth120` field, matching the leaf format
+-//! expected by the EVM (Solidity) WHIR verifier.
++//! Leaf hashing over the `Proth120` field, matching the leaf format
++//! expected by the EVM (Solidity) WHIR verifier. With `sha256-l1`, every
++//! Keccak call described below uses padded SHA-256 instead.
+ //!
+ //! Each `Proth120` value is encoded as the 16-byte big-endian representation of
+ //! its normal (non-Montgomery) `u128` form. A leaf's preimage is the
+@@ -15,7 +16,8 @@ use crate::gkr::whir::offsets_vec_for_leaf_construction;
+ use crate::utils::extension_field_into_base_coeffs;
+ use fft::bitreverse_enumeration_inplace;
+ use field::Proth120;
+-use sha3::{Digest, Keccak256};
++use sha3::Digest;
++use transcript::L1Digest;
+
+ /// A Keccak256 digest is 256 bits == 8 `u32` words (same width as the Blake2s
+ /// digest used elsewhere, so it fits the shared `DIGEST_SIZE_U32_WORDS`).
+@@ -149,7 +151,7 @@ where
+                         }
+                         debug_assert_eq!(preimage.len(), leaf_width_bytes);
+                         let mut digest = [0u8; 32];
+-                        digest.copy_from_slice(Keccak256::digest(&preimage).as_slice());
++                        digest.copy_from_slice(L1Digest::digest(&preimage).as_slice());
+                         slot.write(keccak_merkle_digest_from_bytes(digest));
+                     }
+                 });
+@@ -247,7 +249,7 @@ where
+                         debug_assert_eq!(preimage.len(), leaf_width_bytes);
+
+                         let mut digest = [0u8; 32];
+-                        digest.copy_from_slice(Keccak256::digest(&preimage).as_slice());
++                        digest.copy_from_slice(L1Digest::digest(&preimage).as_slice());
+                         slot.write(keccak_merkle_digest_from_bytes(digest));
+                     }
+                 });
+diff --git a/prover_pipeline/Cargo.toml b/prover_pipeline/Cargo.toml
+index e8a15c3..b93dd05 100644
+--- a/prover_pipeline/Cargo.toml
++++ b/prover_pipeline/Cargo.toml
+@@ -41,6 +41,8 @@ log = "0.4"
+ gpu_execution_prover = { workspace = true, optional = true, default-features = false }
+
+ [features]
++sha256-l1 = ["prover/sha256-l1"]
++test-scratch = []
+ # The security level is a runtime parameter now; everything the old
+ # security_* feature blocks carried that still exists on this branch is
+ # unconditional (see the dependency declarations above).
+@@ -62,6 +64,7 @@ embedded_fsv = ["verifier_common/embedded_fsv"]
+ riscv_transpiler = { path = "../riscv_transpiler", features = ["jit"] }
+
+ [dev-dependencies]
++libc = "0.2"
+ proof_fixtures = { workspace = true }
+
+ [lints]
+diff --git a/prover_pipeline/src/l1_wrap.rs b/prover_pipeline/src/l1_wrap.rs
+index 06bf49c..1cfc670 100644
+--- a/prover_pipeline/src/l1_wrap.rs
++++ b/prover_pipeline/src/l1_wrap.rs
+@@ -6,6 +6,7 @@ pub(super) const L1_WRAP_KIND: ExecutionKind = ExecutionKind::L1Wrap;
+
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ pub struct L1Bundle {
++    #[cfg_attr(feature = "sha256-l1", serde(rename = "sha256_proof"))]
+     pub proof: L1Proof,
+     pub operation_mode: OperationMode,
+ }
+@@ -163,3 +164,67 @@ pub(super) fn advance_l1_wrap(
+
+ #[cfg(test)]
+ mod tests;
++
++/// Re-prove just the final statement of the checked-in compression fixture.
++/// Run CLI verification of the input and output separately. Registering only
++/// the wrap avoids retaining all the preceding circuits' proving keys.
++#[cfg(all(test, feature = "sha256-l1"))]
++#[test]
++#[ignore = "large CPU proof, requires AB_SHA256_OUT"]
++fn wrap_sha256_fixture() {
++    let out = std::path::PathBuf::from(std::env::var_os("AB_SHA256_OUT").unwrap());
++    assert!(out.is_absolute());
++    std::fs::create_dir_all(&out).unwrap();
++    let mut artifact: ProofArtifact = proof_fixtures::read_file(proof_fixtures::chain_artifact(
++        "pessimistic_conjecture",
++        "compression",
++    ));
++    let mode = SoundnessMode::PessimisticConjecture;
++    assert_eq!(artifact.soundness_mode, mode);
++    assert_eq!(artifact.target, ProofTarget::Compression);
++    assert!(artifact.compression_exit.is_plain());
++    validate_artifact_envelope(&artifact).unwrap();
++    let guest = load_fsv(&FsvDescriptor::compression(mode, FsvProfile::L1Wrap));
++    let (bin, text) = (guest.bin(), guest.text());
++    let config = ProgramProverConfig {
++        soundness_mode: mode,
++        target: ProofTarget::L1,
++        ram_size: RamSize::Mib128,
++        ..Default::default()
++    };
++    let mut configuration =
++        PipelineBackend::<cpu_execution_prover::CpuBackend>::configuration(&config);
++    configuration.host_allocators_per_job_count = 32;
++    configuration.min_free_host_allocators_per_job = 4;
++    let mut backend = PipelineBackend::<cpu_execution_prover::CpuBackend> {
++        prover: execution_prover::ExecutionProver::for_l1_wrap(configuration),
++        handles: BTreeMap::new(),
++    };
++    backend.register_variants(
++        bin,
++        text,
++        &[(
++            L1_WRAP_KIND,
++            MachineType::Reduced,
++            &[ProofProfile::L1Wrap],
++            "L1 wrap program",
++        )],
++        None,
++    );
++    backend.finalize_setup();
++    let nd_words = build_unified_stream(
++        &artifact.setups,
++        &artifact.proof,
++        BlakeMode::BlakeSpecialOpcodes,
++    );
++    let result = backend.prove_l1_wrap(L1WrapRequest {
++        batch_id: artifact.batch_id,
++        bin,
++        text,
++        nd_words,
++    });
++    artifact.target = ProofTarget::L1;
++    artifact.l1 = Some(L1Bundle::from_result(result));
++    validate_artifact_envelope(&artifact).unwrap();
++    proof_fixtures::write_file(&out.join("l1.json.zlib"), &artifact);
++}
+diff --git a/prover_pipeline/src/lib.rs b/prover_pipeline/src/lib.rs
+index 04321f4..92f4c54 100644
+--- a/prover_pipeline/src/lib.rs
++++ b/prover_pipeline/src/lib.rs
+@@ -27,6 +27,12 @@
+ //! another revision. Cargo tracks the embedded files, so rebuilding a program and
+ //! recompiling picks it up.
+
++#[cfg(all(feature = "sha256-l1", feature = "gpu"))]
++compile_error!("sha256-l1 is supported only by the CPU prover");
++
++#[cfg(all(test, feature = "test-scratch", target_os = "linux", target_arch = "x86_64"))]
++mod test_scratch;
++
+ mod artifact;
+ mod guests;
+ pub use artifact::{ProofArtifact, ARTIFACT_SCHEMA_VERSION};
+diff --git a/prover_pipeline/src/test_scratch.rs b/prover_pipeline/src/test_scratch.rs
+new file mode 100644
+index 0000000..b5e34bd
+--- /dev/null
++++ b/prover_pipeline/src/test_scratch.rs
+@@ -0,0 +1,64 @@
++//! Optional disk-backed working memory for the large, ignored CPU fixture test.
++//! Anonymous temporary files live on the current filesystem, never in the proof.
++//! Linux x86-64 only. The production prover uses its normal allocator.
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::ptr;
++
++struct Scratch;
++
++fn on_disk(layout: Layout) -> bool {
++    layout.size() >= 128 * 1024 * 1024 && layout.align() <= 4096
++}
++
++// SAFETY: each mapped region has its own fresh, unlinked file. mmap returns
++// page-aligned storage, and sizes not handled here use System on both paths.
++// GlobalAlloc's default realloc copies between alloc and dealloc as needed.
++unsafe impl GlobalAlloc for Scratch {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        if !on_disk(layout) {
++            return unsafe { System.alloc(layout) };
++        }
++        // No Rust allocation or panic on the allocator path. Closing the file
++        // descriptor leaves the mapping as the only owner until munmap.
++        unsafe {
++            let fd = libc::open(
++                c".".as_ptr(),
++                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
++                0o600 as libc::mode_t,
++            );
++            if fd < 0 {
++                return ptr::null_mut();
++            }
++            let len = layout.size();
++            let p = if libc::ftruncate(fd, len as libc::off_t) == 0 {
++                libc::mmap(
++                    ptr::null_mut(),
++                    len,
++                    libc::PROT_READ | libc::PROT_WRITE,
++                    libc::MAP_SHARED,
++                    fd,
++                    0,
++                )
++            } else {
++                libc::MAP_FAILED
++            };
++            libc::close(fd);
++            if p == libc::MAP_FAILED {
++                ptr::null_mut()
++            } else {
++                p.cast()
++            }
++        }
++    }
++
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        if on_disk(layout) {
++            unsafe { libc::munmap(ptr.cast(), layout.size()) };
++        } else {
++            unsafe { System.dealloc(ptr, layout) }
++        }
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Scratch = Scratch;
+diff --git a/tools/cli/Cargo.toml b/tools/cli/Cargo.toml
+index 7a95e2c..9b1900c 100644
+--- a/tools/cli/Cargo.toml
++++ b/tools/cli/Cargo.toml
+@@ -34,6 +34,7 @@ base64 = "0.21.7"
+
+
+ [features]
++sha256-l1 = ["prover_pipeline/sha256-l1"]
+ default = [
+     "verifier_common/proof_utils",
+     "deterministic_pow",
+diff --git a/tools/sha256-l1/.gitignore b/tools/sha256-l1/.gitignore
+new file mode 100644
+index 0000000..540c57b
+--- /dev/null
++++ b/tools/sha256-l1/.gitignore
+@@ -0,0 +1,2 @@
++/node_modules/
++/__pycache__/
+diff --git a/tools/sha256-l1/README.md b/tools/sha256-l1/README.md
+new file mode 100644
+index 0000000..d9cc751
+--- /dev/null
++++ b/tools/sha256-l1/README.md
+@@ -0,0 +1,53 @@
++# SHA-256 final wrap experiment
++
++This CPU experiment targets Airbender v0.7.0 at `aab6843928803511ab8034e1119a8ec85083825f`. It continues the release's 102-cycle RISC-V Fibonacci compression fixture through the full Proth120 GKR and WHIR proof. Prior recursion layers are reused unchanged. The SHA-256 setup commitment is regenerated from the release's compression verifier ELF.
++
++The opt-in `sha256-l1` feature selects standard padded SHA-256 for the final wrap transcript, grinding checks, Merkle leaves and parents. The 25-byte digest prefix is zero-padded to 32 bytes in parent preimages. The 32-byte transcript remains full width. Some Rust types retain the original Keccak names for source compatibility. Program identification, the EVM setup contract code hash and inner proof systems retain their original algorithms. Bootstrapping a GSR verifier would require pinning the appropriate setup and expected statement. This code does not implement a GSR verifier.
++
++Use a consistent feature set across the prover and encoder. SHA-256 bundles have an explicit `l1.sha256_proof` key and require the matching reference verifier. They are incompatible with stock Keccak deployments. The default build continues to use Keccak.
++
++## Parameters and limitations
++
++The bundled schedule uses Airbender's `AB_PESSIMISTIC_L1_WHIR_SCHEDULE` override. It changes the rate and query counts to make a real proof practical on CPUs. It does not change the trace length, field, packing, guest, digest width or number of folds. It is an experimental schedule in the pessimistic-conjecture profile. No independent review of the configured soundness or production suitability has been performed. Use the same schedule for every command. A size comparison with the stock 256x base expansion mixes the effects of hash selection and parameter selection.
++
++## Reproduce from the repository root
++
++Use the repository's pinned Rust nightly, Python 3 and Node.js 22 or newer. CPU proving is memory-intensive. The optional `test-scratch` feature lets Linux x86-64 unit tests put allocations of at least 128 MiB on temporary files in their working directory. It requires an O_TMPFILE-capable filesystem with plenty of free space. On hosts with ample RAM, omit that feature. It has no effect on the CLI or normal library.
++
++```sh
++export AB_SHA256_OUT="$(mktemp -d)"
++export AB_PESSIMISTIC_L1_WHIR_SCHEDULE="$PWD/tools/sha256-l1/schedule.json"
++export RUSTFLAGS="-C target-cpu=native"
++mkdir -p "$AB_SHA256_OUT"
++
++cargo check -p cli --bin cli --features sha256-l1
++cargo build --release -p cli --bin cli --features sha256-l1
++target/release/cli verify --soundness-mode pessimistic-conjecture \
++    --bin examples/basic_fibonacci/app.bin \
++    --proof fixtures/chains/pessimistic_conjecture/compression.json.zlib
++
++cargo check -p prover_pipeline --tests --features sha256-l1,test-scratch
++cargo test --release -p prover_pipeline --lib --features sha256-l1,test-scratch \
++    -- l1_wrap::wrap_sha256_fixture --exact --ignored --nocapture
++
++cargo check -p verifier_evm --test sha256_l1 --features sha256-l1
++cargo test --release -p verifier_evm --test sha256_l1 --features sha256-l1 \
++    -- export_setup --exact --ignored --nocapture
++cargo test --release -p verifier_evm --test sha256_l1 --features sha256-l1 \
++    -- export_proof --exact --ignored --nocapture
++
++npm ci --ignore-scripts --prefix tools/sha256-l1
++node tools/sha256-l1/measure.mjs "$AB_SHA256_OUT"
++python3 tools/sha256-l1/costs.py "$AB_SHA256_OUT" /path/to/gsr-meter
++python3 tools/sha256-l1/check_bundle.py "$AB_SHA256_OUT"
++```
++
++The isolated proving test registers only the final program. The CLI checks the release compression proof and chain against the supplied guest and trusted binaries. The final wrap has its own check in `measure.mjs`. This compiles the adapted upstream reference contract, runs it in an isolated local EVM, checks both 32-byte output words against the published verified mark, and requires rejection of a changed GKR byte and a changed WHIR byte. An empty registry callback isolates the math from deployment policy. The local EVM executes the SHA-256 precompile and traces the arguments to it. No network deployment is needed.
++
++## Artifacts and costs
++
++* `proof.bin` is the complete compact final payload. `layout.json` gives byte offsets. `l1.json.zlib` is the larger Rust transport bundle containing the prior compression proof too. `statement.bin` is the 64-byte expected result. The setup is fixed per program and schedule.
++* `trace.json` records measured verification counts. ADDMOD, MULMOD and MOD are counted against the exact prime `7 * 2^120 + 1`. Wide raw additions, subtractions and products with at least one operand of 65 bits or more are proxies for unreduced work. Some of these operations are specific to EVM packing.
++* `costs.json` scales those counts by isolated opcode costs on [jmoik/bitcoin](https://github.com/jmoik/bitcoin/tree/ad6c16ff0214014023ff2a81504048a8850a1c1c), using the [gsr-meter harness](https://github.com/ekrembal/gsr-stark-verifier/tree/030090482928728dcb0c981882a55ac06e8380ed/recursive-stwo). The harness build script is `recursive-stwo/tools/build-harness.py`. Two repetition counts cancel fixed setup and cleanup charges. The scenarios use OP_2DUP or two OP_PICKs, inline moduli and a drop. They use representative full-width field inputs and a double-width product for a standalone reduction. Raw operations above 128 bits are costed with two 32-byte operands. An observed wrapping subtraction gets an extra addition of 2^256. These are workload proxies, not an emulation of EVM encoding. A GSR implementation might fuse reductions or need more stack traffic.
++* A hash includes one input copy or a pair of preassembled fragments and CAT. Truncating and padding digests, item lengths, field byte order and canonical field checks are priced separately. For this model the witness repacks each 123-bit value as an individual 16-byte item. The modeled witness includes per-item length prefixes but excludes script, transaction and control block. The packed payload can be smaller.
++* No conversion from EVM gas is used. The estimates exclude complete control flow, bits and indices, memory scheduling, transcript assembly beyond two pieces, guest policy, and transaction construction. The sensitivity entries are arithmetic uplifts for unpriced work, not measured bounds. The 400,000 WU example assumes one eligible input and subtracts a 500,000 varop commitment charge. Weight funding alone cannot establish relayability or compliance with the separate 4,000,000-byte unrolled script limit.
+diff --git a/tools/sha256-l1/check_bundle.py b/tools/sha256-l1/check_bundle.py
+new file mode 100644
+index 0000000..c498bc5
+--- /dev/null
++++ b/tools/sha256-l1/check_bundle.py
+@@ -0,0 +1,52 @@
++"""Confirm that only the final proof and target changed in the Rust bundle."""
++import hashlib
++import json
++from pathlib import Path
++import sys
++import zlib
++
++
++def digest(path):
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def main():
++    root = Path(sys.argv[1])
++    fixture = Path("fixtures/chains/pessimistic_conjecture/compression.json.zlib")
++    guest = Path("examples/basic_fibonacci/app.bin")
++    source = json.loads(zlib.decompress(fixture.read_bytes()))
++    wrap = json.loads(zlib.decompress((root/"l1.json.zlib").read_bytes()))
++    assert source.pop("target") == "Compression"
++    assert source.pop("l1", None) is None
++    assert wrap.pop("target") == "L1"
++    l1 = wrap.pop("l1")
++    assert "sha256_proof" in l1 and "proof" not in l1
++    assert source == wrap
++    assert source["program_cycles"] == 102
++    published = Path("verifier_evm/debug_data/pessimistic_conjecture/verified_mark.hex")
++    mark = (root/"statement.bin").read_bytes()
++    assert bytes.fromhex(published.read_text()) == mark
++    assert len(mark) == 64
++    layout = json.loads((root/"layout.json").read_text())
++    proof = root/"proof.bin"
++    assert layout["bytes"] == proof.stat().st_size
++    trace = json.loads((root/"trace.json").read_text())
++    costs = json.loads((root/"costs.json").read_text())
++    assert digest(proof) == trace["proofSHA256"] == costs["proofSHA256"]
++    report = {
++        "guest": str(guest), "guestSHA256": digest(guest),
++        "guestCycles": source["program_cycles"], "compressionCycles": source["cycles"],
++        "compressionFixture": str(fixture), "inputSHA256": digest(fixture),
++        "compressionAndChainUnchanged": True,
++        "verifiedMark": mark.hex(), "proofSHA256": digest(proof),
++        "payloadBytes": layout["bytes"], "gkrBytes": layout["gkr_bytes"],
++        "whirBytes": layout["bytes"] - layout["gkr_bytes"],
++        "bundleBytes": (root/"l1.json.zlib").stat().st_size,
++        "scheduleSHA256": digest(Path(__file__).with_name("schedule.json")),
++    }
++    (root/"manifest.json").write_text(json.dumps(report, indent=2)+"\n")
++    print(json.dumps(report, indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/sha256-l1/costs.py b/tools/sha256-l1/costs.py
+new file mode 100644
+index 0000000..b1c4189
+--- /dev/null
++++ b/tools/sha256-l1/costs.py
+@@ -0,0 +1,161 @@
++"""Estimate a direct GSR port from a verified trace and isolated Core measurements.
++
++The microbenchmarks exercise primitives only. No GSR verification logic is emitted.
++"""
++import hashlib
++import json
++import math
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++
++P = 7 * 2**120 + 1
++CORE = "ad6c16ff0214014023ff2a81504048a8850a1c1c"
++LIMIT = 400_000 * 10_000 - 500_000
++
++
++def le(x):
++    return x.to_bytes((x.bit_length() + 7) // 8, "little").hex()
++
++
++def measure(meter, witness, body):
++    """Difference two runs to cancel script setup and cleanup."""
++    assert len(body) % 2 == 0 and len(body) // 2 < 253
++    macro = "d0%02x" % (len(body) // 2) + body
++    cleanup = {1: "75", 2: "6d"}[len(witness)] + "51"
++    runs = []
++    with tempfile.TemporaryDirectory() as d:
++        path = Path(d) / "input.json"
++        for n in (128, 256):
++            script = macro + "d100" * n + cleanup
++            path.write_text(json.dumps(dict(witness=witness, script=script, budget=LIMIT)))
++            proc = subprocess.run([meter, path], capture_output=True, text=True)
++            r = json.loads(proc.stdout)
++            assert proc.returncode == 0 and r["ok"] and r["final_stack_exact_true"], (body, r)
++            runs.append(r)
++    delta = {k: runs[1][k] - runs[0][k] for k in ("varops", "unrolled_bytes")}
++    assert all(v % 128 == 0 for v in delta.values()), delta
++    return {k: v // 128 for k, v in delta.items()}
++
++
++def rates(meter, lengths):
++    # Short access duplicates a nearby pair. Indexed access uses two OP_PICKs.
++    # Each microbenchmark drops the result to keep a constant stack depth.
++    p = "10" + le(P)
++    tests = {
++        "MULMOD": (P-1, P-2, "95" + p + "97"),
++        "ADDMOD": (P-1, P-2, "93" + p + "97"),
++        "MOD": ((P-1)**2, P, "97"),
++        "large_ADD": (P-1, P-2, "93"),
++        "large_SUB": (P-1, P-2, "94"),
++        "large_MUL": (P-1, P-2, "95"),
++        "wide_ADD": (2**255-1, 2**254-1, "93"),
++        "wide_SUB": (2**255-1, 2**254-1, "94"),
++        "wide_MUL": (2**255-1, 2**254-1, "95"),
++        # In the EVM a subtraction can wrap. GSR has unsigned subtraction,
++        # so budget an extra 2^256 before the subtraction in these cases.
++        "wrapping_SUB": (2**254, 2**255, "7c21" + le(2**256) + "937c94"),
++    }
++    result = {}
++    for prefix, access in [("near", "6e"), ("indexed", "51795179")]:
++        for op, (x, y, code) in tests.items():
++            result[prefix+"_"+op] = measure(meter, [le(x), le(y)], access + code + "75")
++    # A witness repacked to individual 16-byte big-endian field words.
++    # Reverse bytes and check the canonical range. Account separately for item lengths.
++    result["field_input"] = measure(meter, [(P-2).to_bytes(16, "big").hex()], "76cf76" + p + "9f6975")
++    # Length, equality and VERIFY on a 16-byte item. Same cost for a 25-byte item.
++    result["length"] = measure(meter, [le(P-1)], "826088")
++    # Trim the parent and reconstruct a 32-byte slot. One extra padding
++    # operation for a supplied 25-byte sibling. Control flow is separate.
++    zeroes = "07" + "00" * 7
++    result["trim"] = measure(meter, ["aa"*32], "76011980" + zeroes + "7e75")
++    result["pad"] = measure(meter, ["aa"*25], "76" + zeroes + "7e75")
++    for n in lengths:
++        # Two preassembled pieces, CAT and a padded SHA-256, or a unary digest.
++        if n == 32:
++            result[f"sha_{n}"] = measure(meter, ["aa"*n], "76a875")
++        else:
++            result[f"sha_{n}"] = measure(meter, ["aa"*32, "bb"*(n-32)], "6e7ea875")
++    return result
++
++
++def main():
++    root, meter = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
++    trace = json.loads((root / "trace.json").read_text())
++    layout = json.loads((root / "layout.json").read_text())
++    payload = (root / "proof.bin").read_bytes()
++    assert hashlib.sha256(payload).hexdigest() == trace["proofSHA256"]
++    assert len(payload) == layout["bytes"] == trace["proofBytes"]
++    lengths = {int(n): count for n, count in trace["hashLengths"].items()}
++    assert min(lengths) >= 32 and sum(lengths.values()) == trace["opcodes"]["STATICCALL"]
++    unit = rates(meter, lengths)
++    fields = siblings = caps = leaves = other = extra = 0
++    end = 0
++    for name, f in sorted(layout["fields"].items(), key=lambda kv: kv[1]["offset"]):
++        n = f["length"]
++        assert f["offset"] == end, (name, end, f)
++        end += n
++        if name.endswith(("_path", "_cap")):
++            assert n % 25 == 0
++            if name.endswith("_path"):
++                siblings += n // 25
++            else:
++                caps += n // 25
++        elif "nonce" in name or name in ("gkr_registers", "gkr_timestamps"):
++            other += 1
++        else:
++            count = 8*n // 123
++            assert (123*count+7)//8 == n, (name, n)
++            fields += count
++            extra += 16*count - n
++            leaves += int(name.endswith("_leaf"))
++    assert end == len(payload)
++    items = fields + siblings + caps + other
++    # Each element here is < 253 bytes, serialized with one length byte.
++    witness = len(payload) + extra + items
++    # Kernel in isolation, for comparison with the microbenchmarks below.
++    sha_only = sum((300 + 50 + 40 * ((n+72)//64) * 64 + 800 + 7*32) * count
++                   for n, count in lengths.items())
++    groups = {
++        "sha": {f"sha_{n}": c for n, c in lengths.items()},
++        "merkle_format": {"trim": siblings + leaves, "pad": siblings + caps},
++        "input": {"field_input": fields, "length": items},
++    }
++    report = dict(core=CORE, proofSHA256=trace["proofSHA256"], unit=unit, counts=groups,
++                  arithmetic=trace["fields"], standardBudget=LIMIT, alignedWitnessBytes=witness,
++                  shaOnlyVarops=sha_only, scalarInputs=fields, pathNodes=siblings,
++                  shaBlocks=sum(((n+72)//64)*c for n, c in lengths.items()))
++    arithmetic = trace["fields"].copy()
++    widths = trace["wideOperands"]
++    for op in ("ADD", "SUB", "MUL"):
++        small = widths.get(op+"_upTo128", 0)
++        big = widths.get(op+"_over128", 0)
++        assert small+big == arithmetic.get("large_"+op, 0)
++        if op == "SUB":
++            small -= widths.get("subWraps_upTo128", 0)
++            big -= widths.get("subWraps_over128", 0)
++            arithmetic["wrapping_SUB"] = arithmetic["large_SUB"] - small - big
++        arithmetic["large_"+op] = small
++        arithmetic["wide_"+op] = big
++    assert sum(arithmetic.values()) == sum(trace["fields"].values())
++    for strategy in ("near", "indexed"):
++        groups["arithmetic_"+strategy] = {strategy+"_"+op: count for op, count in arithmetic.items() if count}
++    totals = {k: {metric: sum(unit[op][metric]*count for op, count in group.items())
++                  for metric in ("varops", "unrolled_bytes")} for k, group in groups.items()}
++    report["subtotals"] = totals
++    # Show independent sensitivity to uncounted work, not a confidence interval.
++    for strategy in ("near", "indexed"):
++        parts = [totals[k] for k in ("sha","merkle_format","input","arithmetic_"+strategy)]
++        core = sum(t["varops"] for t in parts)
++        report[strategy] = {
++            "varops": core, "unrolled_bytes": sum(t["unrolled_bytes"] for t in parts),
++            "minimumFundingWU": math.ceil((core+500_000)/10_000),
++            "sensitivity": {f"plus{pct}pct": math.ceil(core*(100+pct)/100) for pct in (25,50,100)}
++        }
++    (root / "costs.json").write_text(json.dumps(report, indent=2)+"\n")
++    print(json.dumps({k:v for k,v in report.items() if k not in ("unit","counts")}, indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/sha256-l1/measure.mjs b/tools/sha256-l1/measure.mjs
+new file mode 100644
+index 0000000..003df72
+--- /dev/null
++++ b/tools/sha256-l1/measure.mjs
+@@ -0,0 +1,103 @@
++// Replay the upstream wrap verifier in a local EVM and collect proof-path counts.
++// Nothing is deployed. Run from any directory, passing the artifact directory.
++import { Common, Hardfork, Mainnet } from '@ethereumjs/common'
++import { createEVM } from '@ethereumjs/evm'
++import { createAddressFromString, bytesToHex, hexToBytes, Account } from '@ethereumjs/util'
++import { readFileSync, writeFileSync } from 'node:fs'
++import { join } from 'node:path'
++import { createHash } from 'node:crypto'
++import assert from 'node:assert/strict'
++import solc from 'solc'
++
++const root = process.argv[2]
++assert(root, 'usage: node measure.mjs OUTPUT_DIR [--compile-only]')
++const file = name => join(root, name)
++const read = name => readFileSync(file(name), 'utf8')
++const save = (name, data) => writeFileSync(file(name), JSON.stringify(data, null, 2)+'\n')
++const sources = Object.fromEntries(['GkrWhirVerifier.sol','IVerificationRegistry.sol'].map(
++  name => [name, {content:read(name)}]))
++const result = JSON.parse(solc.compile(JSON.stringify({
++  language:'Solidity', sources, settings:{
++    evmVersion:'osaka', viaIR:true, optimizer:{enabled:true,runs:1},
++    metadata:{bytecodeHash:'none',appendCBOR:false},
++    outputSelection:{'*':{'*':['evm.bytecode.object']}}
++  }
++})))
++for (const e of result.errors ?? []) if (e.severity==='error') console.error(e.formattedMessage)
++const code = result.contracts['GkrWhirVerifier.sol'].GkrWhirVerifier.evm.bytecode.object
++console.log('Compiled reference verifier', solc.version(), code.length/2, 'creation bytes')
++if (process.argv.includes('--compile-only')) process.exit(0)
++
++const setup = JSON.parse(read('setup.json'))
++const payload = readFileSync(file('proof.bin'))
++const layout = JSON.parse(read('layout.json'))
++assert.equal(payload.length,layout.bytes)
++const expected = readFileSync(file('statement.bin'))
++assert.equal(expected.length,64)
++const addr = n => createAddressFromString('0x'+n.toString(16).padStart(40,'0'))
++const setupAddr=addr(4096), verifierAddr=addr(4097), registry=addr(4098)
++const vm = await createEVM({common:new Common({chain:Mainnet,hardfork:Hardfork.Osaka})})
++for (const a of [setupAddr,registry,verifierAddr]) await vm.stateManager.putAccount(a,new Account())
++const run = (to,bytecode,data) => vm.runCode({to,code:bytecode,data,gasLimit:500000000n})
++const setupResult = await run(setupAddr,hexToBytes(setup.contract.initcode))
++assert.ifError(setupResult.exceptionError)
++assert.equal(setupResult.returnValue.length,setup.contract.runtime_bytes)
++await vm.stateManager.putCode(setupAddr,setupResult.returnValue)
++// The callback has no policy in this isolated run. Compare BOTH words to the
++// independently pinned upstream statement, including the recursion chain hash.
++await vm.stateManager.putCode(registry,new Uint8Array([0]))
++const args=[registry.toString(),setupAddr.toString(),setup.contract.runtime_hash,'0x'+setup.final_pc.toString(16)]
++const init=hexToBytes('0x'+code+args.map(x=>x.slice(2).padStart(64,'0')).join(''))
++const deployment=await run(verifierAddr,init)
++assert.ifError(deployment.exceptionError)
++const runtime=deployment.returnValue
++const P = (7n<<120n)+1n
++const hashLengths={}, fields={}, opcodes={}, wideOperands={}
++const inc = (obj,key)=>{obj[key]=(obj[key]??0)+1}
++const ops = ['STOP','ADD','MUL','SUB','DIV','SDIV','MOD','SMOD','ADDMOD','MULMOD','EXP']
++const trace = ({opcode,stack})=>{
++  inc(opcodes,opcode.name)
++  const c=opcode.code
++  if (c===0x20) throw Error("Unexpected proof-path Keccak")
++  if (c===0xfa) {
++    assert.equal(stack.at(-2),2n)
++    inc(hashLengths,Number(stack.at(-4)))
++  }
++  if (c===8 || c===9) {
++    assert.equal(stack.at(-3),P)
++    inc(fields,ops[c])
++  } else if (c===6 && stack.at(-2)===P) {
++    inc(fields,'MOD')
++  } else if (c>=1 && c<=3) {
++    // A size filter separates wide arithmetic from EVM pointer arithmetic.
++    const a=stack.at(-1), b=stack.at(-2)
++    if ((a|b)>=1n<<64n) {
++      inc(fields,'large_'+ops[c])
++      inc(wideOperands,ops[c]+((a|b)>=1n<<128n?'_over128':'_upTo128'))
++      if (c===3 && a<b) inc(wideOperands,(a|b)>=1n<<128n?'subWraps_over128':'subWraps_upTo128')
++    }
++  }
++}
++vm.events.on('step',trace)
++const execution=await run(verifierAddr,runtime,payload)
++vm.events.removeListener('step',trace)
++console.log('Reference result',execution.exceptionError?.error??'success',bytesToHex(execution.returnValue))
++assert.ifError(execution.exceptionError)
++assert.equal(bytesToHex(execution.returnValue),bytesToHex(expected))
++assert.equal(opcodes.KECCAK256??0,0)
++assert(Object.keys(hashLengths).length>0 && fields.MULMOD>0)
++const negatives={}
++for (const [name,offset] of [['gkr',Math.floor(layout.gkr_bytes/2)],['whir',payload.length-1]]) {
++  const bad = Uint8Array.from(payload)
++  bad[offset]^=1
++  const altered=await run(verifierAddr,runtime,bad)
++  assert.equal(altered.exceptionError?.error,'revert')
++  negatives[name]=offset
++}
++const report={
++  proofBytes:payload.length,proofSHA256:createHash('sha256').update(payload).digest('hex'),
++  statement:bytesToHex(expected),runtimeBytes:runtime.length,solc:solc.version(),
++  hashLengths,fields,wideOperands,opcodes,rejectedFlippedBytes:negatives
++}
++save('trace.json',report)
++console.log('SHA-256 calls',opcodes.STATICCALL,'arithmetic',fields,'rejected bit flips',negatives)
+diff --git a/tools/sha256-l1/package-lock.json b/tools/sha256-l1/package-lock.json
+new file mode 100644
+index 0000000..0d29dbb
+--- /dev/null
++++ b/tools/sha256-l1/package-lock.json
+@@ -0,0 +1,288 @@
++{
++  "name": "airbender-sha256-measurements",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "airbender-sha256-measurements",
++      "dependencies": {
++        "@ethereumjs/common": "^10.2.0",
++        "@ethereumjs/evm": "^10.2.0",
++        "@ethereumjs/util": "^10.2.0",
++        "solc": "^0.8.38"
++      }
++    },
++    "node_modules/@ethereumjs/binarytree": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/binarytree/-/binarytree-10.2.0.tgz",
++      "integrity": "sha512-yX/0OCTQ8psclrkCia/BOd0bznMoPH2FJRjtfqNmNYX4JQCb+qOM8EbJHBQfSXqjSKOU+xd8QUlWgO8+xXP6Gw==",
++      "license": "MIT",
++      "dependencies": {
++        "@ethereumjs/rlp": "^10.2.0",
++        "@ethereumjs/util": "^10.2.0",
++        "@noble/hashes": "^2.4.0",
++        "debug": "4.4.3",
++        "lru-cache": "11.0.2"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@ethereumjs/common": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/common/-/common-10.2.0.tgz",
++      "integrity": "sha512-VXFAQdQem25sQbaIMpfFPqay8FRYQJoRnekpKIsSrN3mLDtTAt7L+PRttmNmxffwwp8QO8OOLeJfCw2VHuJ2jw==",
++      "license": "MIT",
++      "dependencies": {
++        "@ethereumjs/util": "^10.2.0",
++        "eventemitter3": "5.0.4"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@ethereumjs/evm": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/evm/-/evm-10.2.0.tgz",
++      "integrity": "sha512-PM8zOMXmDchScObPil9cOs0rUqkdakxVr2WmoC8zmXMh1qd534koL9KSCvFL6E7NPiwHaAtHn236z8ohcuGgQg==",
++      "license": "MPL-2.0",
++      "dependencies": {
++        "@ethereumjs/common": "^10.2.0",
++        "@ethereumjs/statemanager": "^10.2.0",
++        "@ethereumjs/util": "^10.2.0",
++        "@noble/curves": "^2.4.0",
++        "@noble/hashes": "^2.4.0",
++        "debug": "4.4.3",
++        "eventemitter3": "5.0.4"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@ethereumjs/mpt": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/mpt/-/mpt-10.2.0.tgz",
++      "integrity": "sha512-0kyS4PxlufT6QP/Ikp4S5gwo3ajR1JCfJj8gV8m2CnH5JuZuVj6nNxQrqBlJ7IUYbhQf6yUBf10PIVA+CjQhzQ==",
++      "license": "MPL-2.0",
++      "dependencies": {
++        "@ethereumjs/rlp": "^10.2.0",
++        "@ethereumjs/util": "^10.2.0",
++        "@noble/hashes": "^2.4.0",
++        "debug": "4.4.3",
++        "lru-cache": "11.0.2"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@ethereumjs/rlp": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/rlp/-/rlp-10.2.0.tgz",
++      "integrity": "sha512-32OQHyAxYg3/MepqppKycSoSZfbtwYtjTQk5yF2XCuEioD6IdvjBxvvpcXZFhYdNLc2wCfzOPtNqJogf0xA5KQ==",
++      "license": "MPL-2.0",
++      "bin": {
++        "rlp": "bin/rlp.cjs"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@ethereumjs/statemanager": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/statemanager/-/statemanager-10.2.0.tgz",
++      "integrity": "sha512-QSkHICsJtx4QmfsE6L0hpioJjhMA/xKIwNhKBkzcG5BHxig0VLuhxEfzWRBxnvbW1ThzwC8JhBPhZZ4rakJWyQ==",
++      "license": "MPL-2.0",
++      "dependencies": {
++        "@ethereumjs/binarytree": "^10.2.0",
++        "@ethereumjs/common": "^10.2.0",
++        "@ethereumjs/mpt": "^10.2.0",
++        "@ethereumjs/rlp": "^10.2.0",
++        "@ethereumjs/util": "^10.2.0",
++        "@js-sdsl/ordered-map": "4.4.2",
++        "@noble/hashes": "^2.4.0",
++        "debug": "4.4.3",
++        "lru-cache": "11.0.2"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@ethereumjs/util": {
++      "version": "10.2.0",
++      "resolved": "https://registry.npmjs.org/@ethereumjs/util/-/util-10.2.0.tgz",
++      "integrity": "sha512-o/WcmOirz3zKZhfKjt5t0iQ2GbvxTLF5AlHgXowaxzC34myMvX9fvTVjGD5hR/L2nWWKSqc+cREmk3ko1/EZVA==",
++      "license": "MPL-2.0",
++      "dependencies": {
++        "@ethereumjs/rlp": "^10.2.0",
++        "@noble/curves": "^2.4.0",
++        "@noble/hashes": "^2.4.0"
++      },
++      "engines": {
++        "node": ">=22"
++      }
++    },
++    "node_modules/@js-sdsl/ordered-map": {
++      "version": "4.4.2",
++      "resolved": "https://registry.npmjs.org/@js-sdsl/ordered-map/-/ordered-map-4.4.2.tgz",
++      "integrity": "sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw==",
++      "license": "MIT",
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/js-sdsl"
++      }
++    },
++    "node_modules/@noble/curves": {
++      "version": "2.5.1",
++      "resolved": "https://registry.npmjs.org/@noble/curves/-/curves-2.5.1.tgz",
++      "integrity": "sha512-1FShlPp+nntgIrpGmAShGLiF/hOJGFV7oP99Wckc1VQEXnt9NURZQqXwdAe9f/1lC3tbYs30ca3tiGI/Kg0wdQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@noble/hashes": "2.5.1"
++      },
++      "engines": {
++        "node": ">= 20.19.0"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/@noble/hashes": {
++      "version": "2.5.1",
++      "resolved": "https://registry.npmjs.org/@noble/hashes/-/hashes-2.5.1.tgz",
++      "integrity": "sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 20.19.0"
++      },
++      "funding": {
++        "url": "https://paulmillr.com/funding/"
++      }
++    },
++    "node_modules/command-exists": {
++      "version": "1.2.10",
++      "resolved": "https://registry.npmjs.org/command-exists/-/command-exists-1.2.10.tgz",
++      "integrity": "sha512-qPRJhebRvgRYPX/XKYl+s0Em7+uu6uoXC9t/FALyVpfKuuIOi+bQp2Pb4mm0rZEWSUAMTqwjun5pFHVObG7qKA==",
++      "license": "MIT"
++    },
++    "node_modules/commander": {
++      "version": "8.3.0",
++      "resolved": "https://registry.npmjs.org/commander/-/commander-8.3.0.tgz",
++      "integrity": "sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 12"
++      }
++    },
++    "node_modules/debug": {
++      "version": "4.4.3",
++      "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
++      "integrity": "sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==",
++      "license": "MIT",
++      "dependencies": {
++        "ms": "^2.1.3"
++      },
++      "engines": {
++        "node": ">=6.0"
++      },
++      "peerDependenciesMeta": {
++        "supports-color": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/eventemitter3": {
++      "version": "5.0.4",
++      "resolved": "https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz",
++      "integrity": "sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==",
++      "license": "MIT"
++    },
++    "node_modules/follow-redirects": {
++      "version": "1.16.3",
++      "resolved": "https://registry.npmjs.org/follow-redirects/-/follow-redirects-1.16.3.tgz",
++      "integrity": "sha512-toOSoqN6d51Wjf1aOFJYcoVv1aND9rj/CwjLU0Vz40oDuSpWDayCeKe4JpL5NL0WdFvoOOCI3BRo69HahjbR1A==",
++      "funding": [
++        {
++          "type": "individual",
++          "url": "https://github.com/sponsors/RubenVerborgh"
++        }
++      ],
++      "license": "MIT",
++      "engines": {
++        "node": ">=4.0"
++      },
++      "peerDependenciesMeta": {
++        "debug": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/js-sha3": {
++      "version": "0.8.0",
++      "resolved": "https://registry.npmjs.org/js-sha3/-/js-sha3-0.8.0.tgz",
++      "integrity": "sha512-gF1cRrHhIzNfToc802P800N8PpXS+evLLXfsVpowqmAFR9uwbi89WvXg2QspOmXL8QL86J4T1EpFu+yUkwJY3Q==",
++      "license": "MIT"
++    },
++    "node_modules/lru-cache": {
++      "version": "11.0.2",
++      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.0.2.tgz",
++      "integrity": "sha512-123qHRfJBmo2jXDbo/a5YOQrJoHF/GNQTLzQ5+IdK5pWpceK17yRc6ozlWd25FxvGKQbIUs91fDFkXmDHTKcyA==",
++      "license": "ISC",
++      "engines": {
++        "node": "20 || >=22"
++      }
++    },
++    "node_modules/memorystream": {
++      "version": "0.3.1",
++      "resolved": "https://registry.npmjs.org/memorystream/-/memorystream-0.3.1.tgz",
++      "integrity": "sha512-S3UwM3yj5mtUSEfP41UZmt/0SCoVYUcU1rkXv+BQ5Ig8ndL4sPoJNBUJERafdPb5jjHJGuMgytgKvKIf58XNBw==",
++      "engines": {
++        "node": ">= 0.10.0"
++      }
++    },
++    "node_modules/ms": {
++      "version": "2.1.3",
++      "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
++      "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
++      "license": "MIT"
++    },
++    "node_modules/semver": {
++      "version": "5.7.3",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-5.7.3.tgz",
++      "integrity": "sha512-kM18BPOqTi0+TB68703/GJRpAML5Me+IDQsR1J26YB3EFKKNEyHIVZuWDX7+WKQB3tHwDwgk24BfhdpWUbytvQ==",
++      "license": "ISC",
++      "bin": {
++        "semver": "bin/semver"
++      }
++    },
++    "node_modules/solc": {
++      "version": "0.8.38",
++      "resolved": "https://registry.npmjs.org/solc/-/solc-0.8.38.tgz",
++      "integrity": "sha512-DsDLa7uACQVVkE0DYNnUGC49b/yuCJ9ymWlcCEwmaJGcETPC6pTC+BXaRK9ADW8YVeMyxEKUtJsUwRAIG28jtQ==",
++      "license": "MIT",
++      "dependencies": {
++        "command-exists": "^1.2.8",
++        "commander": "^8.1.0",
++        "follow-redirects": "^1.12.1",
++        "js-sha3": "0.8.0",
++        "memorystream": "^0.3.1",
++        "semver": "^5.5.0",
++        "tmp": "0.2.6"
++      },
++      "bin": {
++        "solcjs": "solc.js"
++      },
++      "engines": {
++        "node": ">=16.0.0"
++      }
++    },
++    "node_modules/tmp": {
++      "version": "0.2.6",
++      "resolved": "https://registry.npmjs.org/tmp/-/tmp-0.2.6.tgz",
++      "integrity": "sha512-5sJPdPjfI5Kx+qbrDesxkglRBxW//g7hCsqspEjwkewGvBMGIKMOTKzLt1hFVJzyadba3lDUN20O9qhvbQUSTA==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=14.14"
++      }
++    }
++  }
++}
+diff --git a/tools/sha256-l1/package.json b/tools/sha256-l1/package.json
+new file mode 100644
+index 0000000..4223623
+--- /dev/null
++++ b/tools/sha256-l1/package.json
+@@ -0,0 +1,10 @@
++{
++  "name": "airbender-sha256-measurements",
++  "private": true,
++  "dependencies": {
++    "@ethereumjs/common": "^10.2.0",
++    "@ethereumjs/evm": "^10.2.0",
++    "@ethereumjs/util": "^10.2.0",
++    "solc": "^0.8.38"
++  }
++}
+diff --git a/tools/sha256-l1/schedule.json b/tools/sha256-l1/schedule.json
+new file mode 100644
+index 0000000..4c7a573
+--- /dev/null
++++ b/tools/sha256-l1/schedule.json
+@@ -0,0 +1,13 @@
++{
++  "cap_size": 8,
++  "base_round": {
++    "lde_factor_log2": 2, "physical_packing_log2": 3, "fold_log2": 1,
++    "batching_pow_bits": null, "folding_pow_bits": 10, "num_queries": 45, "queries_pow_bits": 27
++  },
++  "internal_rounds": [
++    {"lde_factor_log2": 3, "folding_log2": 4, "num_queries": 31, "queries_pow_bits": 25, "folding_pow_bits": 10, "num_ood_samples": 1, "ood_pow_bits": 18},
++    {"lde_factor_log2": 6, "folding_log2": 4, "num_queries": 15, "queries_pow_bits": 30, "folding_pow_bits": 9, "num_ood_samples": 1, "ood_pow_bits": 20},
++    {"lde_factor_log2": 10, "folding_log2": 4, "num_queries": 10, "queries_pow_bits": 30, "folding_pow_bits": 10, "num_ood_samples": 1, "ood_pow_bits": 26},
++    {"lde_factor_log2": 13, "folding_log2": 5, "num_queries": 8, "queries_pow_bits": 30, "folding_pow_bits": 10, "num_ood_samples": 1, "ood_pow_bits": 30}
++  ]
++}
+diff --git a/transcript/Cargo.toml b/transcript/Cargo.toml
+index c5ca2ec..71d5aa0 100644
+--- a/transcript/Cargo.toml
++++ b/transcript/Cargo.toml
+@@ -15,8 +15,10 @@ blake2s_u32 = { workspace = true }
+ unroll = { workspace = true }
+ worker = { workspace = true, optional = true }
+ sha3 = { workspace = true }
++sha2 = { version = "0.11", default-features = false, optional = true }
+
+ [features]
++sha256-l1 = ["dep:sha2"]
+ pow = ["worker"]
+ deterministic_pow = []
+ blake2_with_compression = ["blake2s_u32/blake2_with_compression"]
+diff --git a/transcript/src/keccak256.rs b/transcript/src/keccak256.rs
+index 8a16ad1..123eb57 100644
+--- a/transcript/src/keccak256.rs
++++ b/transcript/src/keccak256.rs
+@@ -1,10 +1,12 @@
++use crate::L1Digest;
+ use crate::{ChallengePointMass, Transcript};
+ use field::proth120::Proth120;
+-use sha3::{Digest, Keccak256};
++use sha3::Digest;
+
+ // ---------------------------------------------------------------------------
+ // Keccak256-based transcript over the Proth120 field, modelled to match the
+-// EVM (Solidity) WHIR verifier byte-for-byte.
++// EVM (Solidity) WHIR verifier byte-for-byte. In a sha256-l1 build,
++// all references to Keccak here mean SHA-256 over the same bytes.
+ //
+ // - The seed is a raw 32-byte Keccak digest.
+ // - "Absorbing" data D against a seed S produces `keccak256(S || D)` and becomes
+@@ -35,14 +37,14 @@ pub struct Keccak256Hasher;
+ #[inline(always)]
+ fn keccak(bytes: &[u8]) -> [u8; 32] {
+     let mut out = [0u8; 32];
+-    out.copy_from_slice(Keccak256::digest(bytes).as_slice());
++    out.copy_from_slice(L1Digest::digest(bytes).as_slice());
+     out
+ }
+
+ /// `keccak256(seed || <u32 words as little-endian bytes>)`.
+ #[inline]
+ fn absorb_u32(seed: &mut Keccak256Seed, input: &[u32]) {
+-    let mut h = Keccak256::new();
++    let mut h = L1Digest::new();
+     h.update(seed.0);
+     for w in input.iter() {
+         h.update(w.to_le_bytes());
+@@ -53,7 +55,7 @@ fn absorb_u32(seed: &mut Keccak256Seed, input: &[u32]) {
+ /// `keccak256(seed || <Proth120 elements as 16-byte big-endian u128>)`.
+ #[inline]
+ fn absorb_field(seed: &mut Keccak256Seed, els: &[Proth120]) {
+-    let mut h = Keccak256::new();
++    let mut h = L1Digest::new();
+     h.update(seed.0);
+     for el in els.iter() {
+         h.update(el.to_u128().to_be_bytes());
+@@ -74,7 +76,7 @@ fn draw_field(seed: &mut Keccak256Seed) -> Proth120 {
+ /// PoW digest `keccak256(seed || nonce_be_8)`.
+ #[inline]
+ fn pow_digest(seed: &Keccak256Seed, nonce: u64) -> [u8; 32] {
+-    let mut h = Keccak256::new();
++    let mut h = L1Digest::new();
+     h.update(seed.0);
+     h.update(nonce.to_be_bytes());
+     let mut digest = [0u8; 32];
+@@ -117,7 +119,7 @@ impl Transcript<Proth120, Proth120> for Keccak256Transcript {
+     fn commit_initial_u32(input: &[u32]) -> Self::Seed {
+         // No prior seed: keccak256 over the little-endian input bytes.
+         let mut seed = Keccak256Seed([0u8; 32]);
+-        let mut h = Keccak256::new();
++        let mut h = L1Digest::new();
+         for w in input.iter() {
+             h.update(w.to_le_bytes());
+         }
+@@ -272,13 +274,27 @@ mod test {
+     use super::*;
+     use alloc::vec::Vec;
+
+-    // keccak256("") known vector.
++    #[cfg(feature = "sha256-l1")]
++    #[test]
++    fn sha256_empty_vector() {
++        assert_eq!(
++            keccak(&[]),
++            [
++                0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
++                0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
++                0x78, 0x52, 0xb8, 0x55,
++            ]
++        );
++    }
++
++    #[cfg(not(feature = "sha256-l1"))]
+     const KECCAK_EMPTY: [u8; 32] = [
+         0xc5, 0xd2, 0x46, 0x01, 0x86, 0xf7, 0x23, 0x3c, 0x92, 0x7e, 0x7d, 0xb2, 0xdc, 0xc7, 0x03,
+         0xc0, 0xe5, 0x00, 0xb6, 0x53, 0xca, 0x82, 0x27, 0x3b, 0x7b, 0xfa, 0xd8, 0x04, 0x5d, 0x85,
+         0xa4, 0x70,
+     ];
+
++    #[cfg(not(feature = "sha256-l1"))]
+     #[test]
+     fn keccak_empty_vector() {
+         assert_eq!(keccak(&[]), KECCAK_EMPTY);
+@@ -349,7 +365,7 @@ mod test {
+         // brute force a nonce with top 8 bits zero
+         let mut nonce = 0u64;
+         let good = loop {
+-            let mut h = Keccak256::new();
++            let mut h = L1Digest::new();
+             h.update(seed0.0);
+             h.update(nonce.to_be_bytes());
+             let mut d = [0u8; 32];
+diff --git a/transcript/src/lib.rs b/transcript/src/lib.rs
+index c3bed7d..bc5cbee 100644
+--- a/transcript/src/lib.rs
++++ b/transcript/src/lib.rs
+@@ -11,6 +11,14 @@ use field::{Field, FieldExtension};
+ mod blake2s;
+ pub use self::blake2s::*;
+
++/// Hash used only for the Proth120 final wrap. The existing Keccak-named
++/// wire types retain their layout. A SHA-256 artifact requires a distinct
++/// setup commitment and must never be sent to the stock EVM verifier.
++#[cfg(feature = "sha256-l1")]
++pub use sha2::Sha256 as L1Digest;
++#[cfg(not(feature = "sha256-l1"))]
++pub use sha3::Keccak256 as L1Digest;
++
+ mod keccak256;
+ pub use self::keccak256::*;
+
+diff --git a/verifier_evm/Cargo.toml b/verifier_evm/Cargo.toml
+index cff2f61..6a10eff 100644
+--- a/verifier_evm/Cargo.toml
++++ b/verifier_evm/Cargo.toml
+@@ -9,6 +9,9 @@ license.workspace = true
+ keywords.workspace = true
+ categories.workspace = true
+
++[features]
++sha256-l1 = ["prover/sha256-l1"]
++
+ [dependencies]
+ cs = { path = "../cs", features = ["compiler"] }
+ field = { path = "../field" }
+diff --git a/verifier_evm/src/encoding/digest.rs b/verifier_evm/src/encoding/digest.rs
+index f2f7ec2..9c26163 100644
+--- a/verifier_evm/src/encoding/digest.rs
++++ b/verifier_evm/src/encoding/digest.rs
+@@ -15,12 +15,13 @@ pub fn digest_wire(d: &[u32; 8]) -> Vec<u8> {
+
+ /// The Merkle node over `left ‖ right` (padded 32-byte children), truncated to the commitment prefix.
+ pub fn merkle_node(left: &[u32; 8], right: &[u32; 8]) -> [u32; 8] {
+-    use sha3::{Digest, Keccak256};
++    use sha3::Digest;
++    use transcript::L1Digest;
+     let mut input = [0u8; 64];
+     for (i, w) in left.iter().chain(right.iter()).enumerate() {
+         input[4 * i..4 * i + 4].copy_from_slice(&w.to_be_bytes());
+     }
+-    let mut out: [u8; 32] = Keccak256::digest(input).into();
++    let mut out: [u8; 32] = L1Digest::digest(input).into();
+     out[DIGEST_BYTES..].fill(0);
+     std::array::from_fn(|i| u32::from_be_bytes(out[4 * i..4 * i + 4].try_into().unwrap()))
+ }
+diff --git a/verifier_evm/src/generator/assemble.rs b/verifier_evm/src/generator/assemble.rs
+index 37de877..40da20e 100644
+--- a/verifier_evm/src/generator/assemble.rs
++++ b/verifier_evm/src/generator/assemble.rs
+@@ -331,6 +331,25 @@ pub fn generate_wrap_verifier(
+         &setup_contract,
+         setup_frontier.len(),
+     );
++    // The reference verifier keeps the EVM code-hash checks. Only the
++    // in-assembly transcript and Merkle hashes use the SHA-256 precompile.
++    #[cfg(feature = "sha256-l1")]
++    let verifier_sol = {
++        const ASM: &str = r#"assembly ("memory-safe") {"#;
++        assert_eq!(verifier_sol.matches(ASM).count(), 1);
++        let (head, body) = verifier_sol.split_once(ASM).unwrap();
++        let body = body.replace("keccak256(", "sha256L1(");
++        let helper = r#"
++        function sha256L1(ptr, size) -> result {
++            let saved := mload(0)
++            if iszero(staticcall(gas(), 2, ptr, size, 0, 32)) { revert(0, 0) }
++            if iszero(eq(returndatasize(), 32)) { revert(0, 0) }
++            result := mload(0)
++            mstore(0, saved)
++        }
++"#;
++        format!("{head}{ASM}{helper}{body}")
++    };
+     WrapContracts {
+         verifier_sol,
+         registry_interface_sol: REGISTRY_INTERFACE.to_owned(),
+diff --git a/verifier_evm/tests/common/mod.rs b/verifier_evm/tests/common/mod.rs
+index c69379c..5a24543 100644
+--- a/verifier_evm/tests/common/mod.rs
++++ b/verifier_evm/tests/common/mod.rs
+@@ -182,6 +182,7 @@ pub fn calldata_field_metadata(
+
+ #[derive(serde::Deserialize)]
+ pub struct Bundle {
++    #[cfg_attr(feature = "sha256-l1", serde(rename = "sha256_proof"))]
+     pub proof: Proof,
+     pub operation_mode: OperationMode,
+ }
+diff --git a/verifier_evm/tests/common/pow.rs b/verifier_evm/tests/common/pow.rs
+index f07e6ce..c86d5bf 100644
+--- a/verifier_evm/tests/common/pow.rs
++++ b/verifier_evm/tests/common/pow.rs
+@@ -4,7 +4,8 @@ use super::{Circuit, Proof};
+ use field::{Field, Proth120};
+ use prover::gkr::prover::OperationMode;
+ use prover::gkr::prover_config::ProverConfig;
+-use sha3::{Digest, Keccak256};
++use sha3::Digest;
++use transcript::L1Digest;
+ use transcript::{Keccak256Seed, Keccak256Transcript as Tr, Transcript};
+
+ fn draw(seed: &mut Keccak256Seed, n: usize) {
+@@ -44,7 +45,7 @@ pub fn leading_zeros(
+ ) -> PowLeadingZeros {
+     let replay = verifier_evm::encoding::replay_gkr_points(circuit, proof, mode, config);
+     let preimage = verifier_evm::commit_seed_preimage(circuit, proof, mode);
+-    let mut seed = Keccak256Seed(Keccak256::digest(preimage).into());
++    let mut seed = Keccak256Seed(L1Digest::digest(preimage).into());
+     let external = pow(&mut seed, proof.lookup_challenges_pow_nonce);
+     draw(
+         &mut seed,
+diff --git a/verifier_evm/tests/sha256_l1.rs b/verifier_evm/tests/sha256_l1.rs
+new file mode 100644
+index 0000000..3e94ca3
+--- /dev/null
++++ b/verifier_evm/tests/sha256_l1.rs
+@@ -0,0 +1,131 @@
++//! Export a SHA-256 L1 proof with the upstream encoder. Independently commit
++//! the verifier program so that the trusted setup never comes from the proof.
++#![cfg(feature = "sha256-l1")]
++
++mod common;
++
++use field::Proth120;
++use prover::definitions::SoundnessMode;
++use prover::gkr::whir::coset_commit::CosetByCosetBaseCommitment;
++use prover::merkle_trees::keccak256_for_everything_tree::Keccak256MerkleTreeWithCap;
++use setups::unrolled_circuits::unified_reduced_machine_proth120_2_21;
++use std::{fs, path::PathBuf};
++use verifier_common::fsv_binaries::{FsvDescriptor, FsvProfile};
++
++const MODE: SoundnessMode = SoundnessMode::PessimisticConjecture;
++
++fn output() -> PathBuf {
++    let out = PathBuf::from(std::env::var_os("AB_SHA256_OUT").expect("AB_SHA256_OUT"));
++    assert!(out.is_absolute());
++    fs::create_dir_all(&out).unwrap();
++    out
++}
++
++#[test]
++#[ignore = "recomputes the SHA-256 setup from the pinned full-statement verifier"]
++fn export_setup() {
++    let descriptor = FsvDescriptor::compression(MODE, FsvProfile::L1Wrap);
++    let rom = prover::common_constants::rom::L1_WRAP_ROM;
++    let image = riscv_transpiler::elf::read_elf_from_path_with_rom(
++        &std::path::Path::new("../tools/gkr_verifier/full_statement_verifiers")
++            .join(descriptor.relative_path()),
++        riscv_transpiler::elf::ElfReadMode::Legacy,
++        rom,
++    )
++    .unwrap();
++    let mut text = image.padded_text_words();
++    let mut binary = image.flattened_binary.unwrap();
++    setups::pad_bytecode_for_proving_with_rom(&mut binary, rom);
++    setups::pad_bytecode_for_proving_with_rom(&mut text, rom);
++    let worker = worker::Worker::new();
++    let setup =
++        unified_reduced_machine_proth120_2_21::l1_wrap::l1_wrap_setup(&binary, &text, &worker);
++    let config = common::prover_config(MODE);
++    let twiddles = prover::fft::Twiddles::new(1 << config.whir_message_size_log2(), &worker);
++    let cols: Vec<&[Proth120]> = setup.setup.hypercube_evals.iter().map(|c| &c[..]).collect();
++    let level = common::SETUP_FRONTIER_LEVEL;
++    let (tree, frontier) =
++        CosetByCosetBaseCommitment::<Proth120, Keccak256MerkleTreeWithCap>::commit_packed_with_level_nodes(
++            &cols, &twiddles, config.lde_factor(),
++            config.base_oracles_values_per_leaf().trailing_zeros() as usize,
++            config.cap_size, config.trace_len_log2, config.pack_log2(), level, &worker
++        );
++    let cap = tree.get_cap().cap;
++    let params = verifier_evm::encoding::FormatParams {
++        setup_frontier_level: level,
++    };
++    let contracts = verifier_evm::generate_wrap_verifier(
++        &setup.circuit,
++        &config,
++        MODE,
++        &params,
++        common::INITS_TEARDOWNS_TOP_BITS,
++        &cap,
++        &frontier,
++    );
++    let out = output();
++    fs::write(out.join("cap.json"), serde_json::to_vec(&cap).unwrap()).unwrap();
++    fs::write(
++        out.join("setup.json"),
++        common::setup_manifest(level, &contracts.setup_contract, common::final_pc(MODE)),
++    )
++    .unwrap();
++    fs::write(out.join("GkrWhirVerifier.sol"), contracts.verifier_sol).unwrap();
++    fs::write(
++        out.join("IVerificationRegistry.sol"),
++        contracts.registry_interface_sol,
++    )
++    .unwrap();
++}
++
++#[test]
++#[ignore = "requires a SHA-256 continuation and a separately exported setup"]
++fn export_proof() {
++    let out = output();
++    let common::Bundle {
++        proof,
++        operation_mode,
++    } = common::load_bundle(out.join("l1.json.zlib"));
++    let config = common::prover_config(MODE);
++    let cap: Vec<[u32; 8]> =
++        serde_json::from_slice(&fs::read(out.join("cap.json")).unwrap()).unwrap();
++    assert_eq!(proof.whir_proof.setup_commitment.commitment.cap.cap, cap);
++    assert_eq!(
++        proof.inits_and_teardowns_top_bits,
++        common::INITS_TEARDOWNS_TOP_BITS
++    );
++    let prover::gkr::prover::OperationMode::SingleChunk { final_pc, .. } = &operation_mode else {
++        panic!("not a single-chunk wrap");
++    };
++    assert_eq!(*final_pc, common::final_pc(MODE));
++    let circuit: common::Circuit = serde_json::from_reader(fs::File::open(
++        "../circuit_defs/unrolled_circuits/unified_reduced_machine_proth120_2_21/generated/layout.json",
++    ).unwrap()).unwrap();
++    let params = verifier_evm::encoding::FormatParams {
++        setup_frontier_level: common::SETUP_FRONTIER_LEVEL,
++    };
++    let payload = verifier_evm::encoding::encode_single_tx(
++        &circuit,
++        &proof,
++        &operation_mode,
++        &config,
++        &params,
++    );
++    let meta = common::calldata_field_metadata(&payload, &params);
++    let mark = verifier_evm::verified_mark(&operation_mode).to_bytes();
++    let expected = include_str!("../debug_data/pessimistic_conjecture/verified_mark.hex");
++    assert_eq!(hex::encode(&mark), expected.trim());
++    fs::write(out.join("statement.bin"), mark).unwrap();
++    fs::write(out.join("proof.bin"), &payload.bytes).unwrap();
++    fs::write(
++        out.join("layout.json"),
++        serde_json::to_vec_pretty(&meta).unwrap(),
++    )
++    .unwrap();
++    println!(
++        "SHA-256 L1: {} bytes, {} GKR, {} WHIR",
++        payload.bytes.len(),
++        payload.gkr_bytes,
++        payload.bytes.len() - payload.gkr_bytes
++    );
++}

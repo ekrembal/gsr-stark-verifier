@@ -1,51 +1,5 @@
-From 4afe2deabff9febc9dd6601f8a7f77bb06fdd72b Mon Sep 17 00:00:00 2001
-From: Ekrem BAL <mail.ekrembal@gmail.com>
-Date: Mon, 21 Dec 2026 18:54:06 +0300
-Subject: [PATCH] feat(prover): add a CPU SHA-256 final wrap and reference
- checks
-
----
- execution_prover/src/prover/lifecycle.rs      |  48 ++-
- prover/Cargo.toml                             |   1 +
- prover/src/gkr/whir/coset_commit.rs           |   5 +-
- .../keccak256_for_everything_tree.rs          |  20 +-
- .../src/merkle_trees/keccak256_hash_leafs.rs  |  12 +-
- prover_pipeline/Cargo.toml                    |   3 +
- prover_pipeline/src/l1_wrap.rs                |  65 ++++
- prover_pipeline/src/lib.rs                    |   6 +
- prover_pipeline/src/test_scratch.rs           |  64 ++++
- tools/cli/Cargo.toml                          |   1 +
- tools/sha256-l1/.gitignore                    |   2 +
- tools/sha256-l1/README.md                     |  53 ++++
- tools/sha256-l1/check_bundle.py               |  52 ++++
- tools/sha256-l1/costs.py                      | 161 ++++++++++
- tools/sha256-l1/measure.mjs                   | 103 +++++++
- tools/sha256-l1/package-lock.json             | 288 ++++++++++++++++++
- tools/sha256-l1/package.json                  |  10 +
- tools/sha256-l1/schedule.json                 |  13 +
- transcript/Cargo.toml                         |   2 +
- transcript/src/keccak256.rs                   |  34 ++-
- transcript/src/lib.rs                         |   8 +
- verifier_evm/Cargo.toml                       |   3 +
- verifier_evm/src/encoding/digest.rs           |   5 +-
- verifier_evm/src/generator/assemble.rs        |  19 ++
- verifier_evm/tests/common/mod.rs              |   1 +
- verifier_evm/tests/common/pow.rs              |   5 +-
- verifier_evm/tests/sha256_l1.rs               | 131 ++++++++
- 27 files changed, 1076 insertions(+), 39 deletions(-)
- create mode 100644 prover_pipeline/src/test_scratch.rs
- create mode 100644 tools/sha256-l1/.gitignore
- create mode 100644 tools/sha256-l1/README.md
- create mode 100644 tools/sha256-l1/check_bundle.py
- create mode 100644 tools/sha256-l1/costs.py
- create mode 100644 tools/sha256-l1/measure.mjs
- create mode 100644 tools/sha256-l1/package-lock.json
- create mode 100644 tools/sha256-l1/package.json
- create mode 100644 tools/sha256-l1/schedule.json
- create mode 100644 verifier_evm/tests/sha256_l1.rs
-
 diff --git a/execution_prover/src/prover/lifecycle.rs b/execution_prover/src/prover/lifecycle.rs
-index 7d6a347..1fa6340 100644
+index 7d6a3479e46c68d0e68093bef1a325b3deba7373..1fa63403e0da02765587fbc99f47a72c7077a403 100644
 --- a/execution_prover/src/prover/lifecycle.rs
 +++ b/execution_prover/src/prover/lifecycle.rs
 @@ -20,6 +20,19 @@ impl<B: ExecutionBackend> ExecutionProver<B> {
@@ -115,7 +69,7 @@ index 7d6a347..1fa6340 100644
              memory_holders_sender,
              memory_holders_receiver,
 diff --git a/prover/Cargo.toml b/prover/Cargo.toml
-index fb50ea5..0b9c481 100644
+index fb50ea5af05e70973013322a19bbfb85230016c8..0b9c481933b9b9fffc066d4e95959c6fef55393c 100644
 --- a/prover/Cargo.toml
 +++ b/prover/Cargo.toml
 @@ -37,6 +37,7 @@ rand = { workspace = true, features = ["std", "thread_rng", "std_rng"]}
@@ -127,7 +81,7 @@ index fb50ea5..0b9c481 100644
  deterministic_pow = ["transcript/deterministic_pow"]
  # Print logs related to timings only.
 diff --git a/prover/src/gkr/whir/coset_commit.rs b/prover/src/gkr/whir/coset_commit.rs
-index 657d8f4..75381c6 100644
+index 657d8f4b05d45a5a44d070e2dbaa55f9307aef49..75381c6d7467e9f9cd470ef998cb00c19dfe6b6d 100644
 --- a/prover/src/gkr/whir/coset_commit.rs
 +++ b/prover/src/gkr/whir/coset_commit.rs
 @@ -1476,7 +1476,8 @@ mod test {
@@ -150,7 +104,7 @@ index 657d8f4..75381c6 100644
                  u32::from_be_bytes([out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]])
              });
 diff --git a/prover/src/merkle_trees/keccak256_for_everything_tree.rs b/prover/src/merkle_trees/keccak256_for_everything_tree.rs
-index e0e2705..f5aa464 100644
+index e0e2705256af31fb3a1c8e16703a69117c4ec018..f5aa4644e8049493d29653085465013eb5138dc8 100644
 --- a/prover/src/merkle_trees/keccak256_for_everything_tree.rs
 +++ b/prover/src/merkle_trees/keccak256_for_everything_tree.rs
 @@ -1,4 +1,6 @@
@@ -215,7 +169,7 @@ index e0e2705..f5aa464 100644
              hex_lower(&empty),
              "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
 diff --git a/prover/src/merkle_trees/keccak256_hash_leafs.rs b/prover/src/merkle_trees/keccak256_hash_leafs.rs
-index 667b97b..585dc0e 100644
+index 667b97b56b052c315e2c59acba8be7425c840dc1..585dc0ef51ab10d1af0ec6164faa526d8640b3c1 100644
 --- a/prover/src/merkle_trees/keccak256_hash_leafs.rs
 +++ b/prover/src/merkle_trees/keccak256_hash_leafs.rs
 @@ -1,5 +1,6 @@
@@ -256,7 +210,7 @@ index 667b97b..585dc0e 100644
                      }
                  });
 diff --git a/prover_pipeline/Cargo.toml b/prover_pipeline/Cargo.toml
-index e8a15c3..b93dd05 100644
+index e8a15c3742ea91fa7d1d032c3a28c9c4e7d46e5a..b93dd05798fb7b3387cf23a7d7c37d44af3affe0 100644
 --- a/prover_pipeline/Cargo.toml
 +++ b/prover_pipeline/Cargo.toml
 @@ -41,6 +41,8 @@ log = "0.4"
@@ -277,7 +231,7 @@ index e8a15c3..b93dd05 100644
 
  [lints]
 diff --git a/prover_pipeline/src/l1_wrap.rs b/prover_pipeline/src/l1_wrap.rs
-index 06bf49c..1cfc670 100644
+index 06bf49ce1b0808b31c3c5c9fe17aa326d42ebda4..1cfc670250bcae4d13b3d9dd84104c91f68f83e8 100644
 --- a/prover_pipeline/src/l1_wrap.rs
 +++ b/prover_pipeline/src/l1_wrap.rs
 @@ -6,6 +6,7 @@ pub(super) const L1_WRAP_KIND: ExecutionKind = ExecutionKind::L1Wrap;
@@ -357,7 +311,7 @@ index 06bf49c..1cfc670 100644
 +    proof_fixtures::write_file(&out.join("l1.json.zlib"), &artifact);
 +}
 diff --git a/prover_pipeline/src/lib.rs b/prover_pipeline/src/lib.rs
-index 04321f4..92f4c54 100644
+index 04321f4ac0f9bf671fbc5ecf9ed875adb49f33d7..92f4c54fec461388c3c7ef0a51965f7854d17405 100644
 --- a/prover_pipeline/src/lib.rs
 +++ b/prover_pipeline/src/lib.rs
 @@ -27,6 +27,12 @@
@@ -375,7 +329,7 @@ index 04321f4..92f4c54 100644
  pub use artifact::{ProofArtifact, ARTIFACT_SCHEMA_VERSION};
 diff --git a/prover_pipeline/src/test_scratch.rs b/prover_pipeline/src/test_scratch.rs
 new file mode 100644
-index 0000000..b5e34bd
+index 0000000000000000000000000000000000000000..b5e34bd54876c6d266bea7b578853ed4a60d64ed
 --- /dev/null
 +++ b/prover_pipeline/src/test_scratch.rs
 @@ -0,0 +1,64 @@
@@ -444,7 +398,7 @@ index 0000000..b5e34bd
 +#[global_allocator]
 +static ALLOCATOR: Scratch = Scratch;
 diff --git a/tools/cli/Cargo.toml b/tools/cli/Cargo.toml
-index 7a95e2c..9b1900c 100644
+index 7a95e2c8164ceb67d2ae4c31b88372f5387b6744..9b1900cbadab706d029491ce814c322e18138324 100644
 --- a/tools/cli/Cargo.toml
 +++ b/tools/cli/Cargo.toml
 @@ -34,6 +34,7 @@ base64 = "0.21.7"
@@ -457,7 +411,7 @@ index 7a95e2c..9b1900c 100644
      "deterministic_pow",
 diff --git a/tools/sha256-l1/.gitignore b/tools/sha256-l1/.gitignore
 new file mode 100644
-index 0000000..540c57b
+index 0000000000000000000000000000000000000000..540c57bf41ccbace19d317bc3bfe656d93f8db96
 --- /dev/null
 +++ b/tools/sha256-l1/.gitignore
 @@ -0,0 +1,2 @@
@@ -465,7 +419,7 @@ index 0000000..540c57b
 +/__pycache__/
 diff --git a/tools/sha256-l1/README.md b/tools/sha256-l1/README.md
 new file mode 100644
-index 0000000..d9cc751
+index 0000000000000000000000000000000000000000..d9cc75183a011bdaa3f2b5b816d7e9662f96bd20
 --- /dev/null
 +++ b/tools/sha256-l1/README.md
 @@ -0,0 +1,53 @@
@@ -524,7 +478,7 @@ index 0000000..d9cc751
 +* No conversion from EVM gas is used. The estimates exclude complete control flow, bits and indices, memory scheduling, transcript assembly beyond two pieces, guest policy, and transaction construction. The sensitivity entries are arithmetic uplifts for unpriced work, not measured bounds. The 400,000 WU example assumes one eligible input and subtracts a 500,000 varop commitment charge. Weight funding alone cannot establish relayability or compliance with the separate 4,000,000-byte unrolled script limit.
 diff --git a/tools/sha256-l1/check_bundle.py b/tools/sha256-l1/check_bundle.py
 new file mode 100644
-index 0000000..c498bc5
+index 0000000000000000000000000000000000000000..c498bc526440c67a413e05924fbceef82dccbd00
 --- /dev/null
 +++ b/tools/sha256-l1/check_bundle.py
 @@ -0,0 +1,52 @@
@@ -582,7 +536,7 @@ index 0000000..c498bc5
 +    main()
 diff --git a/tools/sha256-l1/costs.py b/tools/sha256-l1/costs.py
 new file mode 100644
-index 0000000..b1c4189
+index 0000000000000000000000000000000000000000..b1c4189dee6169b4c20c4b3183e41804b228e3eb
 --- /dev/null
 +++ b/tools/sha256-l1/costs.py
 @@ -0,0 +1,161 @@
@@ -749,10 +703,10 @@ index 0000000..b1c4189
 +    main()
 diff --git a/tools/sha256-l1/measure.mjs b/tools/sha256-l1/measure.mjs
 new file mode 100644
-index 0000000..003df72
+index 0000000000000000000000000000000000000000..2623edb843e68dc06c97f1e9d62f0d36a102d0b1
 --- /dev/null
 +++ b/tools/sha256-l1/measure.mjs
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,110 @@
 +// Replay the upstream wrap verifier in a local EVM and collect proof-path counts.
 +// Nothing is deployed. Run from any directory, passing the artifact directory.
 +import { Common, Hardfork, Mainnet } from '@ethereumjs/common'
@@ -810,13 +764,18 @@ index 0000000..003df72
 +const hashLengths={}, fields={}, opcodes={}, wideOperands={}
 +const inc = (obj,key)=>{obj[key]=(obj[key]??0)+1}
 +const ops = ['STOP','ADD','MUL','SUB','DIV','SDIV','MOD','SMOD','ADDMOD','MULMOD','EXP']
-+const trace = ({opcode,stack})=>{
++const hashes = []
++const trace = ({opcode,stack,memory})=>{
 +  inc(opcodes,opcode.name)
 +  const c=opcode.code
 +  if (c===0x20) throw Error("Unexpected proof-path Keccak")
 +  if (c===0xfa) {
 +    assert.equal(stack.at(-2),2n)
-+    inc(hashLengths,Number(stack.at(-4)))
++    const start=Number(stack.at(-3)), size=Number(stack.at(-4))
++    inc(hashLengths,size)
++    const input=Buffer.alloc(size)
++    input.set(memory.subarray(start,start+size))
++    hashes.push(createHash('sha256').update(input).digest('hex'))
 +  }
 +  if (c===8 || c===9) {
 +    assert.equal(stack.at(-3),P)
@@ -852,13 +811,15 @@ index 0000000..003df72
 +const report={
 +  proofBytes:payload.length,proofSHA256:createHash('sha256').update(payload).digest('hex'),
 +  statement:bytesToHex(expected),runtimeBytes:runtime.length,solc:solc.version(),
-+  hashLengths,fields,wideOperands,opcodes,rejectedFlippedBytes:negatives
++  hashLengths,fields,wideOperands,opcodes,rejectedFlippedBytes:negatives,
++  // Digest of all 32-byte SHA outputs, sorted so verifiers may schedule independent calls differently.
++  hashMultisetSHA256:createHash('sha256').update(Buffer.from(hashes.sort().join(''),'hex')).digest('hex')
 +}
 +save('trace.json',report)
 +console.log('SHA-256 calls',opcodes.STATICCALL,'arithmetic',fields,'rejected bit flips',negatives)
 diff --git a/tools/sha256-l1/package-lock.json b/tools/sha256-l1/package-lock.json
 new file mode 100644
-index 0000000..0d29dbb
+index 0000000000000000000000000000000000000000..0d29dbb2047dbdf98744562f103e7c45f5f83896
 --- /dev/null
 +++ b/tools/sha256-l1/package-lock.json
 @@ -0,0 +1,288 @@
@@ -1152,7 +1113,7 @@ index 0000000..0d29dbb
 +}
 diff --git a/tools/sha256-l1/package.json b/tools/sha256-l1/package.json
 new file mode 100644
-index 0000000..4223623
+index 0000000000000000000000000000000000000000..42236237c54f0f6bcf756ba8e1281fb5352b393f
 --- /dev/null
 +++ b/tools/sha256-l1/package.json
 @@ -0,0 +1,10 @@
@@ -1168,7 +1129,7 @@ index 0000000..4223623
 +}
 diff --git a/tools/sha256-l1/schedule.json b/tools/sha256-l1/schedule.json
 new file mode 100644
-index 0000000..4c7a573
+index 0000000000000000000000000000000000000000..4c7a5736e72648d580fa8c9b481cc66ddd3bb5e5
 --- /dev/null
 +++ b/tools/sha256-l1/schedule.json
 @@ -0,0 +1,13 @@
@@ -1186,7 +1147,7 @@ index 0000000..4c7a573
 +  ]
 +}
 diff --git a/transcript/Cargo.toml b/transcript/Cargo.toml
-index c5ca2ec..71d5aa0 100644
+index c5ca2ec768db7a3caab45c3e8f966ccf5d557bde..71d5aa0fe9e14a1515968c05859ad2cdda960463 100644
 --- a/transcript/Cargo.toml
 +++ b/transcript/Cargo.toml
 @@ -15,8 +15,10 @@ blake2s_u32 = { workspace = true }
@@ -1201,7 +1162,7 @@ index c5ca2ec..71d5aa0 100644
  deterministic_pow = []
  blake2_with_compression = ["blake2s_u32/blake2_with_compression"]
 diff --git a/transcript/src/keccak256.rs b/transcript/src/keccak256.rs
-index 8a16ad1..123eb57 100644
+index 8a16ad11450435bbb005a4076e0faa11e4671f90..123eb57b696c81105badf224ad6fe7dd9096c545 100644
 --- a/transcript/src/keccak256.rs
 +++ b/transcript/src/keccak256.rs
 @@ -1,10 +1,12 @@
@@ -1302,7 +1263,7 @@ index 8a16ad1..123eb57 100644
              h.update(nonce.to_be_bytes());
              let mut d = [0u8; 32];
 diff --git a/transcript/src/lib.rs b/transcript/src/lib.rs
-index c3bed7d..bc5cbee 100644
+index c3bed7d6851ae74c23a21a6210746bff511865e3..bc5cbee23646f568966bd972d7b0a417c8f0c57c 100644
 --- a/transcript/src/lib.rs
 +++ b/transcript/src/lib.rs
 @@ -11,6 +11,14 @@ use field::{Field, FieldExtension};
@@ -1321,7 +1282,7 @@ index c3bed7d..bc5cbee 100644
  pub use self::keccak256::*;
 
 diff --git a/verifier_evm/Cargo.toml b/verifier_evm/Cargo.toml
-index cff2f61..6a10eff 100644
+index cff2f6129c443ed4b9633045bbb1eb0f76269828..6a10eff6e243a88abe22bd5950eec5d84faa94ed 100644
 --- a/verifier_evm/Cargo.toml
 +++ b/verifier_evm/Cargo.toml
 @@ -9,6 +9,9 @@ license.workspace = true
@@ -1335,7 +1296,7 @@ index cff2f61..6a10eff 100644
  cs = { path = "../cs", features = ["compiler"] }
  field = { path = "../field" }
 diff --git a/verifier_evm/src/encoding/digest.rs b/verifier_evm/src/encoding/digest.rs
-index f2f7ec2..9c26163 100644
+index f2f7ec22a4b12f8b8a24496fd3f2adb2f1168797..9c26163055416e265af1dc87f01fd7dbfd728998 100644
 --- a/verifier_evm/src/encoding/digest.rs
 +++ b/verifier_evm/src/encoding/digest.rs
 @@ -15,12 +15,13 @@ pub fn digest_wire(d: &[u32; 8]) -> Vec<u8> {
@@ -1355,7 +1316,7 @@ index f2f7ec2..9c26163 100644
      std::array::from_fn(|i| u32::from_be_bytes(out[4 * i..4 * i + 4].try_into().unwrap()))
  }
 diff --git a/verifier_evm/src/generator/assemble.rs b/verifier_evm/src/generator/assemble.rs
-index 37de877..40da20e 100644
+index 37de87756884061146edf58d0bf441d81c5da0a6..40da20eb20919f20b19a3a05f08e2c232d635f25 100644
 --- a/verifier_evm/src/generator/assemble.rs
 +++ b/verifier_evm/src/generator/assemble.rs
 @@ -331,6 +331,25 @@ pub fn generate_wrap_verifier(
@@ -1385,7 +1346,7 @@ index 37de877..40da20e 100644
          verifier_sol,
          registry_interface_sol: REGISTRY_INTERFACE.to_owned(),
 diff --git a/verifier_evm/tests/common/mod.rs b/verifier_evm/tests/common/mod.rs
-index c69379c..5a24543 100644
+index c69379cd74eb58af85c0dfcb2c9be188c41e3c33..5a24543480a5e7e05a53a35f7cf794268939440e 100644
 --- a/verifier_evm/tests/common/mod.rs
 +++ b/verifier_evm/tests/common/mod.rs
 @@ -182,6 +182,7 @@ pub fn calldata_field_metadata(
@@ -1397,7 +1358,7 @@ index c69379c..5a24543 100644
      pub operation_mode: OperationMode,
  }
 diff --git a/verifier_evm/tests/common/pow.rs b/verifier_evm/tests/common/pow.rs
-index f07e6ce..c86d5bf 100644
+index f07e6ce13366bcb50de7bdb55e8dcc0ab8a2aedd..c86d5bf9d32e352aaf5cf6a2040ad144ecc8b4c3 100644
 --- a/verifier_evm/tests/common/pow.rs
 +++ b/verifier_evm/tests/common/pow.rs
 @@ -4,7 +4,8 @@ use super::{Circuit, Proof};
@@ -1421,7 +1382,7 @@ index f07e6ce..c86d5bf 100644
          &mut seed,
 diff --git a/verifier_evm/tests/sha256_l1.rs b/verifier_evm/tests/sha256_l1.rs
 new file mode 100644
-index 0000000..3e94ca3
+index 0000000000000000000000000000000000000000..3e94ca3557b90e0c300a1c202d8c19fab6760b57
 --- /dev/null
 +++ b/verifier_evm/tests/sha256_l1.rs
 @@ -0,0 +1,131 @@

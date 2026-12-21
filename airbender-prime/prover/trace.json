@@ -123,5 +123,6 @@
   "rejectedFlippedBytes": {
     "gkr": 10131,
     "whir": 131911
-  }
+  },
+  "hashMultisetSHA256": "624635de394eadd3ccc2a7c09b483b83c546f30f80fe482194346ab520461363"
 }

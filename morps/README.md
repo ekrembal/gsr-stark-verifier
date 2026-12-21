@@ -106,10 +106,15 @@ transaction to `morps/build/regtest-1.hex`, the committed script to
 `--regtest` to meter offline or pass `--proof PATH` for a different
 proof under this key.
 
-To regenerate the proofs, set `MORPS` to a new checkout path and
-`NATIVE_PATCH` to the absolute path of the accompanying native patch.
+The [prover PR](https://github.com/ekrembal/gsr-stark-verifier/pull/20)
+includes a runner and the [pinned MORPS patch](https://github.com/ekrembal/gsr-stark-verifier/blob/a89a924097e1a17bf61aae9d7d398717fb6a59db/morps/prover/sha256-clear.patch).
+To regenerate all fixtures from this branch, set `MORPS` to a new absolute
+checkout path. The commands retrieve the patch directly from the prover commit.
 
 ```sh
+git fetch origin codex/morps-sha256-prover
+NATIVE_PATCH=$(mktemp)
+git show a89a924097e1a17bf61aae9d7d398717fb6a59db:morps/prover/sha256-clear.patch > "$NATIVE_PATCH"
 git clone https://github.com/idealgroup/MORPS.git "$MORPS"
 git -C "$MORPS" checkout 24c2a228ae79e6d1f4c6eea8fb42041ca237f69b
 git -C "$MORPS" apply "$NATIVE_PATCH"

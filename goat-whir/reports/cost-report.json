@@ -1,0 +1,56 @@
+{
+  "node_commit": "ad6c16ff0214014023ff2a81504048a8850a1c1c",
+  "proof_bytes": 73264,
+  "proof_sha256": "31bf3282c2a9d15946fefbe8865cde91468245f092b9876cd3820311813fb392",
+  "funding_script_pubkey": "5120162b551229400df15e7f869aca62b02e07b36324d835da6de340617a1126009a",
+  "whir": {
+    "transaction_weight": 330311,
+    "budget": 3302610000,
+    "varops": 3213108329,
+    "unrolled_bytes": 2565412,
+    "macro_references": 5824,
+    "peak_entries": 9175,
+    "peak_payload_bytes": 1161392,
+    "peak_element_bytes": 55280,
+    "sha256_calls": 4,
+    "script_bytes": 256275,
+    "script_sha256": "e54d28e258464ece5eb5ab46ca3df9bbcc79b38bab6e9391ed60c1c29acb9284",
+    "witness_items": 166,
+    "witness_payload_bytes": 73264,
+    "limits": {
+      "standard_weight": true,
+      "varops": true,
+      "unrolled": true,
+      "stack": true,
+      "element": true,
+      "no_op_success": true,
+      "verified": true
+    }
+  },
+  "keccak": {
+    "transaction_weight": 266013,
+    "budget": 2659630000,
+    "varops": 2425904212,
+    "unrolled_bytes": 1612781,
+    "macro_references": 58888,
+    "peak_entries": 19251,
+    "peak_payload_bytes": 2997376,
+    "peak_element_bytes": 55280,
+    "sha256_calls": 2,
+    "script_bytes": 210074,
+    "script_sha256": "67492da724d1cd278cc50fd9caea4bf901f73ca12f1d1b57e4d90ec6541c242e",
+    "witness_items": 105,
+    "witness_payload_bytes": 55280,
+    "limits": {
+      "standard_weight": true,
+      "varops": true,
+      "unrolled": true,
+      "stack": true,
+      "element": true,
+      "no_op_success": true,
+      "verified": true
+    }
+  },
+  "keccak_bytes_before_window_compression": 333135,
+  "total_weight": 596324
+}

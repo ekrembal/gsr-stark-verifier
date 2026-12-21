@@ -1,104 +1,38 @@
 {
-  "funding_txid": "6191a42db965b211a76633ff5e568c5363345f4c4cba704e3b04edb0ccf452f1",
+  "funding_txid": "75694a487f7d58989e8caa29c87b828463a95b295c455634aa6bbeeb2f630d28",
   "tapleaf_0xc2": "active",
   "spends": [
     {
       "policy": {
-        "txid": "9b62878855c13d9fd787ebcc12e30c6f89a3ad7c2e3611e64473add60893cdaf",
-        "wtxid": "53d704078d6bbea8ac5fc18fb9e153780cd9997c0b6ea69a1fbc5e2b2d477e89",
+        "txid": "88b559a39479bc311cd916f76dc3859a7d115796e3d80521feb24dbe1752644b",
+        "wtxid": "cf31a02ce999db3f07f5b32c7a486d8233328827e68b1c395b5b11f451f3d0de",
         "allowed": true,
-        "vsize_adjusted": 72501,
-        "vsize": 72501,
-        "vsize_bip141": 72501,
+        "vsize_adjusted": 52677,
+        "vsize": 52677,
+        "vsize_bip141": 52677,
         "fees": {
           "base": 0.002,
-          "effective-feerate": 2.758e-05,
+          "effective-feerate": 3.796e-05,
           "effective-includes": [
-            "53d704078d6bbea8ac5fc18fb9e153780cd9997c0b6ea69a1fbc5e2b2d477e89"
+            "cf31a02ce999db3f07f5b32c7a486d8233328827e68b1c395b5b11f451f3d0de"
           ]
         }
       },
-      "mined_in": "2e9dd10c223c99070aafa74f4979d6c6c9a04a7e65404ac02ad2192db0ffe706",
-      "weight": 290004,
+      "mined_in": "35845ec109397c98145d5a1f1c276cd0b6fba7b7663b9d87cce51bc32340ef0d",
+      "weight": 210708,
       "changed_witness": {
-        "txid": "9b62878855c13d9fd787ebcc12e30c6f89a3ad7c2e3611e64473add60893cdaf",
-        "wtxid": "56d2034ab71e89d4249f5c80e119b39850f280ae92caad28903dc51bb35090f5",
+        "txid": "88b559a39479bc311cd916f76dc3859a7d115796e3d80521feb24dbe1752644b",
+        "wtxid": "4b00485691c525ab4bef9ceb1772632172ab59aa2c7d4ea07b83a393ccc1d8a9",
         "allowed": false,
         "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
-        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of 9b62878855c13d9fd787ebcc12e30c6f89a3ad7c2e3611e64473add60893cdaf (wtxid 56d2034ab71e89d4249f5c80e119b39850f280ae92caad28903dc51bb35090f5), spending 6191a42db965b211a76633ff5e568c5363345f4c4cba704e3b04edb0ccf452f1:0"
+        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of 88b559a39479bc311cd916f76dc3859a7d115796e3d80521feb24dbe1752644b (wtxid 4b00485691c525ab4bef9ceb1772632172ab59aa2c7d4ea07b83a393ccc1d8a9), spending 75694a487f7d58989e8caa29c87b828463a95b295c455634aa6bbeeb2f630d28:0"
       },
       "changed_amount": {
-        "txid": "d0463aa6901da902c6efb3b57bbae8e2cf23384f420050958d625aa27e1d8df2",
-        "wtxid": "d437f5bfa7558eaf00686ebad27306d5dd3cb29caf80788889714dc64d89a9cd",
+        "txid": "cee1a17eaf4c437f1b7dd616458cbc29d0820b9eb9eb7b311293229f08452d36",
+        "wtxid": "9441dfe5237c753ca024111bff6188bb92ee3d25f961134a16970cd0c66d2c99",
         "allowed": false,
         "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
-        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of d0463aa6901da902c6efb3b57bbae8e2cf23384f420050958d625aa27e1d8df2 (wtxid d437f5bfa7558eaf00686ebad27306d5dd3cb29caf80788889714dc64d89a9cd), spending 6191a42db965b211a76633ff5e568c5363345f4c4cba704e3b04edb0ccf452f1:0"
-      }
-    },
-    {
-      "policy": {
-        "txid": "a74bf92281f96e3bd0adc7a3b5d84a7a81552587c2211ce45c466029ec18765c",
-        "wtxid": "f9f3e2b076b87d6f6049d01e09a3f50053f20729ebfb288b169411c873660286",
-        "allowed": true,
-        "vsize_adjusted": 65002,
-        "vsize": 65002,
-        "vsize_bip141": 65002,
-        "fees": {
-          "base": 0.002,
-          "effective-feerate": 3.076e-05,
-          "effective-includes": [
-            "f9f3e2b076b87d6f6049d01e09a3f50053f20729ebfb288b169411c873660286"
-          ]
-        }
-      },
-      "mined_in": "6ae9a4796fa237ce85c0fca3385621a9eeeac9d0924219855ff9290d09e87f9c",
-      "weight": 260006,
-      "changed_witness": {
-        "txid": "a74bf92281f96e3bd0adc7a3b5d84a7a81552587c2211ce45c466029ec18765c",
-        "wtxid": "6aac3938ebb1b22e8c98f36b124940df989d67909596369891ce57f75326056d",
-        "allowed": false,
-        "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
-        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of a74bf92281f96e3bd0adc7a3b5d84a7a81552587c2211ce45c466029ec18765c (wtxid 6aac3938ebb1b22e8c98f36b124940df989d67909596369891ce57f75326056d), spending 9b62878855c13d9fd787ebcc12e30c6f89a3ad7c2e3611e64473add60893cdaf:0"
-      },
-      "changed_amount": {
-        "txid": "4254bf1bcb5b1d0fc744a1c7d069b49ef08991774a416363a31d4fcfe8287618",
-        "wtxid": "53120aa6c4bd66fea8598253ddbc36a93fccf759802ce7e50d43238e2b9e1963",
-        "allowed": false,
-        "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
-        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of 4254bf1bcb5b1d0fc744a1c7d069b49ef08991774a416363a31d4fcfe8287618 (wtxid 53120aa6c4bd66fea8598253ddbc36a93fccf759802ce7e50d43238e2b9e1963), spending 9b62878855c13d9fd787ebcc12e30c6f89a3ad7c2e3611e64473add60893cdaf:0"
-      }
-    },
-    {
-      "policy": {
-        "txid": "9a5d2bb16aadb3fb39eb50cf6a62272494266aab249bd83b5eb697b8ed5565d2",
-        "wtxid": "d1bab653049e8ff567ab13bc218eac9162aa0146a492d0e6630abf8c93ae51e7",
-        "allowed": true,
-        "vsize_adjusted": 61252,
-        "vsize": 61252,
-        "vsize_bip141": 61252,
-        "fees": {
-          "base": 0.002,
-          "effective-feerate": 3.265e-05,
-          "effective-includes": [
-            "d1bab653049e8ff567ab13bc218eac9162aa0146a492d0e6630abf8c93ae51e7"
-          ]
-        }
-      },
-      "mined_in": "48fd350f58a9140afe333fddd27c6e34c6d48b0619591f8a9be2b83260e21337",
-      "weight": 245006,
-      "changed_witness": {
-        "txid": "9a5d2bb16aadb3fb39eb50cf6a62272494266aab249bd83b5eb697b8ed5565d2",
-        "wtxid": "127d8ae531afac5635aa7bbd94b1f3db23af801682460c8923173c56b84928af",
-        "allowed": false,
-        "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
-        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of 9a5d2bb16aadb3fb39eb50cf6a62272494266aab249bd83b5eb697b8ed5565d2 (wtxid 127d8ae531afac5635aa7bbd94b1f3db23af801682460c8923173c56b84928af), spending a74bf92281f96e3bd0adc7a3b5d84a7a81552587c2211ce45c466029ec18765c:0"
-      },
-      "changed_amount": {
-        "txid": "fa19937956431059de029eb36cd898342d946ab5c1238626f1422680865683c4",
-        "wtxid": "e9eca7dd844cd393c07bbf64d71a6191bc2e7af0da7d5add1f21fb761a6b9317",
-        "allowed": false,
-        "reject-reason": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)",
-        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of fa19937956431059de029eb36cd898342d946ab5c1238626f1422680865683c4 (wtxid e9eca7dd844cd393c07bbf64d71a6191bc2e7af0da7d5add1f21fb761a6b9317), spending a74bf92281f96e3bd0adc7a3b5d84a7a81552587c2211ce45c466029ec18765c:0"
+        "reject-details": "mempool-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation), input 0 of cee1a17eaf4c437f1b7dd616458cbc29d0820b9eb9eb7b311293229f08452d36 (wtxid 9441dfe5237c753ca024111bff6188bb92ee3d25f961134a16970cd0c66d2c99), spending 75694a487f7d58989e8caa29c87b828463a95b295c455634aa6bbeeb2f630d28:0"
       }
     }
   ]

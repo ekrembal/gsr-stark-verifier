@@ -10,7 +10,7 @@ FIX = Path(__file__).resolve().parents[1] / "fixtures"
 
 class Schedule:
     """Run the upstream framing walker on message *indices*, keeping the
-    SHA3 call boundaries and previous-digest links in the compiled key."""
+    SHA-256 call boundaries and previous-digest links in the compiled key."""
 
     def __init__(self, sponge, label, public):
         self.sponge = sponge
@@ -103,10 +103,42 @@ def write(name, data):
 
 def extract(root):
     sys.path.insert(0, str(root / "python"))
+    from morpsa import loader
+    from morpsa.digest import sha256_clear
+
+    # Re-run the two off-chain, default SHA3 decisions before entering
+    # the independent SHA-256 reference context. Check the exact values
+    # used at the native boundary between the two builds.
+    path = root / "python/fixtures/clear-sha3-inputs"
+    d, (family,) = loader.decider_for(path)
+    inputs = []
+    for child in json.loads((path / "proofs.json").read_text())["proofs"]:
+        payload = (path / child["proof"]).read_bytes()
+        decision = d.decide(payload, b"decider-level-file", 0, "KeyOnly")
+        assert child["public"] == family.hex()
+        assert child["after"] == f"{decision.transcript.challenge():032x}"
+        raw = b"".join(x.to_bytes(16, "little") for x in decision.outputs)
+        assert raw == (path / (child["name"] + ".outputs")).read_bytes()
+        inputs.append(
+            {
+                "name": child["name"],
+                "proof_bytes": len(payload),
+                "proof_sha3_256": hashlib.sha3_256(payload).hexdigest(),
+                "outputs_sha256": hashlib.sha256(raw).hexdigest(),
+            }
+        )
+    assert [c["name"] for c in inputs] == ["left", "right"]
+    assert inputs[0]["outputs_sha256"] != inputs[1]["outputs_sha256"]
+
+    with sha256_clear():
+        extract_clear(root, inputs)
+
+
+def extract_clear(root, inputs):
     from morpsa import artifact, loader, proof, sponge
 
     directory = root / "python/fixtures"
-    source = json.loads((directory / "fixtures.json").read_text())["artifacts"][0]
+    source = json.loads((directory / "lin-sha256.json").read_text())["artifacts"][0]
     lin = artifact.decode(bytes.fromhex(source["bytes"]))
     spec = tape(lin, source["label"].encode(), lin.hash, sponge)
     assert source["leaves"]["kind"] == "linrows"
@@ -129,7 +161,7 @@ def extract(root):
             }
         )
     write("cases.json", vectors)
-    path = directory / "clear"
+    path = directory / "clear-sha256"
     d, (family,) = loader.decider_for(path)
     (art,) = d.levels.values()
     label = b"decider-level-file"
@@ -142,10 +174,10 @@ def extract(root):
         + len(label).to_bytes(4, "little")
         + label
     ).hex()
-    assert (
-        art.hash.hex()
-        == "fe3f80102207e3747a651eb57f913b046218dbadc1f9bc95dd52047dab735c30"
-    )
+    native = json.loads((path / "proofs.json").read_text())["proofs"][0]
+    assert native["hash"] == art.hash.hex()
+    assert native["public"] == family.hex()
+    print("profile", art.hash.hex())
     m = [d.store.resolve(h) for h in art.matrices]
     spec["dense"] = []
     for mat in m[:3]:
@@ -180,15 +212,24 @@ def extract(root):
     write("clear.json", spec)
     payload = (path / "clear.morpsp").read_bytes()
     decision = d.decide(payload, label, 0, "KeyOnly")
-    assert decision.relations == [(0, []), (0, [])]
     assert (
-        hashlib.sha3_256(payload).hexdigest()
-        == "00fed05a1bcb297fb2604476f04740a950b8614bbbc11ddf06df65608a248972"
+        b"".join(x.to_bytes(16, "little") for x in decision.outputs)
+        == (path / "clear.outputs").read_bytes()
     )
+    assert decision.relations == [(0, []), (0, [])]
+    assert len(payload) == native["bytes"]
+    after = decision.transcript.challenge()
+    assert f"{after:032x}" == native["after"]
+    print("proof", len(payload), hashlib.sha256(payload).hexdigest())
     (FIX / "clear.morpsp").write_bytes(payload)
     write(
         "reference.json",
-        {"outputs": decision.outputs, "after": decision.transcript.challenge()},
+        {
+            "inputs_sha3": inputs,
+            "outputs": decision.outputs,
+            "after": after,
+            "proof_sha256": hashlib.sha256(payload).hexdigest(),
+        },
     )
 
 

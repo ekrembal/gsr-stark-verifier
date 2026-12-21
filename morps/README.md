@@ -1,25 +1,97 @@
-# MORPS clear proof verification with GSR
+# MORPS with SHA-256 in the final clear fold
 
-This implementation verifies the [upstream clear, fold-only level](https://github.com/idealgroup/MORPS/blob/24c2a228ae79e6d1f4c6eea8fb42041ca237f69b/morps-snark/examples/emit_fixtures.rs) in three linked Tapleaf 0xc2 spends. The Rust emitter produced the included **8,070-byte MORPSP01 proof**. It matches the pinned digest in the [Rust decider test](https://github.com/idealgroup/MORPS/blob/24c2a228ae79e6d1f4c6eea8fb42041ca237f69b/morps-decider/tests/artifact_tape.rs). The GSR receipt commits to all 25 field elements returned by the reference decider.
+The [generated proof](fixtures/clear.morpsp) verifies in one standard
+Tapleaf 0xc2 transaction on the pinned GSR regtest. Its input accumulators
+come from two distinct SHA3-256 proofs. Both use the
+[upstream fold-only test level](https://github.com/idealgroup/MORPS/blob/24c2a228ae79e6d1f4c6eea8fb42041ca237f69b/morps-snark/src/testing/on_disk.rs).
+The terminal build changes the hash used by the transcript, Ligero tree,
+artifact, family and matrix identifiers. It has a distinct verifier key.
 
-**Scope.** The compiler targets this MORPSC20 verifier artifact, a single family, label and clear-mode statement. It supports new proofs for this key through `--proof`. The hiding mode, recursive deployment workloads and arbitrary artifacts are outside this implementation. The four-query fixture uses zero grinding bits. This is unaudited research software for an activated local GSR regtest. The payment uses a publicly spendable demo key. Never fund it with real coins.
+## Scope
 
-## Measured on regtest
+This is a real proof of a test workload over three fixed matrices and a
+1,024-bit witness. It uses four queries and zero grinding bits. The two
+child proofs are verified off-chain. The last proof commits to and folds
+the two resulting accumulators. The on-chain verifier does not replay
+the child proofs or authenticate their provenance. The MORPSC20 clear
+level has no application statement. These results apply to this key only.
+They give no cost for a hiding proof, a production recursive chain or a
+zkVM execution.
 
-Each row is a complete transaction. [The node receipt](reports/regtest.json) records standard mempool acceptance and mining, plus the results of changing the input witness or amount in each transaction. [The cost report](reports/cost-report.json) uses the instrumented GSR interpreter on the serialized, funded transactions.
+The demonstration uses a publicly spendable payment key on a local GSR
+node. Never fund it with real coins. The activated GSR rules are required.
 
-| Stage | Varops | Committed script bytes | Of which padding | Weight (WU) |
-|---|---:|---:|---:|---:|
-| Transcript and openings | 2,872,788,615 | 281,146 | 21,283 | 290,004 |
-| Matrix evaluations | 2,575,241,525 | 240,652 | 86,804 | 260,006 |
-| Final checks and receipt | 2,427,007,270 | 180,527 | 105,642 | 245,006 |
-| **All spends** | **7,875,037,410** | **702,325** | **213,729** | **795,016** |
+## Measured results
 
-The scripts occupy 488,596 bytes before padding. Without it the three spends would weigh 581,287 WU, insufficient for the measured execution. Each program includes a fixed push and drop to buy enough weight for its varops. The budget per spend is 10,000 × weight less 500,000 for the commitment check. The initial funding transaction is excluded. The node mines each spend before submitting the next. Each input pays a fee of 200,000 regtest satoshis.
+The [node receipt](reports/regtest.json) records policy acceptance, mining
+and rejection of a changed witness and a changed payment. The
+[cost report](reports/cost-report.json) meters that same serialized spend.
+The initial funding transaction is excluded.
 
-## Reproduce
+| Metric | Final clear fold |
+|---|---:|
+| MORPSP01 file | 8,070 bytes |
+| Witness payload before script and control block | 8,976 bytes across 533 items |
+| Committed script | 200,607 bytes |
+| Execution-budget padding | 0 bytes |
+| Unrolled program | 1,684,876 bytes |
+| Measured varops | 2,048,094,857 |
+| Available varops | 2,106,580,000 |
+| Remaining varops | 58,485,143 |
+| Weight | 210,708 WU of 400,000 WU |
+| BIP141 virtual size | 52,677 vB |
+| SHA-256 calls including the receipt | 82 |
+| Binary field products including squares | 17,060 |
 
-Use Python 3.10+ and the [shared node build](../recursive-stwo/README.md). From the repository root run
+The budget is 10,000 times the weight less 500,000. The [SHA3-256
+baseline](https://github.com/ekrembal/gsr-stark-verifier/pull/19) used
+three transactions, 7,875,037,410 varops, 702,325 script bytes including
+213,729 bytes of padding, and 795,016 WU. The new compiler also optimizes
+the field arithmetic, so the difference combines multiple changes.
+
+The independent profiling run counted 18,706 bytes across 82 SHA-256
+calls including the output receipt. The sorted digest lists, with
+duplicates, matched the reference. OP_SHA256 consumed 1,059,868 varops.
+OP_MUL, OP_ADD and OP_SUB together consumed 682,157,648 varops. These
+are opcode subtotals. Field operations also use shifts, bit masks and
+stack operations. All charges are included in the measured total.
+
+## What runs in Script
+
+* [Extraction](tools/extract.py) checks the reference decisions and all 25
+  outputs for each proof. It extracts the verifier tape, fixed matrices and
+  hash schedule using message indices. Script construction only needs
+  `fixtures/clear.json` and the payment destination.
+* [The level](tools/level.py) hashes the transcript with OP_SHA256, derives
+  query positions and checks all four Merkle paths and encoded column
+  values. Its 3,967-node tape evaluates the matrix polynomials, fold and
+  final relations. The three outgoing claim values come directly from
+  matrix evaluations at the fold point.
+* [The engine](tools/engine.py) spreads bits into byte lanes, performs
+  integer convolution and reduces in GF(2^128) modulo
+  x^128 + x^7 + x^2 + x + 1. It shares the expansion masks and unpacks
+  groups of four dense constants per call.
+* [The matrix specialization](tools/dual.py) checks the seven-coordinate
+  basis and the exact uses of the 128 rows before fusing each evaluation
+  with its Frobenius power. The extractor checks the identity across all
+  16,384 entries. The compiler evaluates a geometric progression plus its
+  first seven corrections. A regression test compares all 128 rows with
+  direct multiplication.
+* The host validates file framing and expands the deduplicated advice into
+  query order. At 63 longer powers it supplies a 16-byte field element as
+  a hint. Script checks its width and the complementary squarings against
+  the original transcript message. The Frobenius map is bijective, so
+  these 1,008 extra bytes are uniquely checked.
+* [The transaction](tools/demo.py) commits to a payment and a zero-value
+  OP_RETURN receipt. The latter contains the SHA-256 digest of all 25
+  computed field elements in tape order, each encoded in 128 low-bit-first
+  byte lanes. An application that expects a particular result must compare
+  the receipt with that result.
+
+## Reproduction
+
+Use Python 3.10+ and the [shared build](../recursive-stwo/README.md).
+From the GSR repository root run
 
 ```sh
 git submodule update --init bitcoin
@@ -28,25 +100,48 @@ python3 morps/tools/test_morps.py -v
 python3 morps/tools/demo.py --regtest
 ```
 
-The demo creates a temporary regtest data directory and uses RPC port 19567. The scripts, witnesses and control blocks are part of the three raw spends saved in `morps/build/regtest-*.hex`. Omit `--regtest` to meter offline. The tests exercise SHA3 padding boundaries, field multiplication, two honest and four rejected upstream lincheck cases, transcript draws, proof framing, openings, state transitions, payment restrictions and the final output commitment.
+The demo starts a fresh node on RPC port 19567. It writes the funded
+transaction to `morps/build/regtest-1.hex`, the committed script to
+`morps/build/verifier.bin`, and a JSON script and witness bundle. Omit
+`--regtest` to meter offline or pass `--proof PATH` for a different
+proof under this key.
 
-To rebuild the [fixtures](fixtures/) from source, use the upstream pinned Rust toolchain and set `MORPS` to an absolute path to a fresh upstream checkout. From this repository's root run
+The [prover PR](https://github.com/ekrembal/gsr-stark-verifier/pull/20)
+includes a runner and the [pinned MORPS patch](https://github.com/ekrembal/gsr-stark-verifier/blob/a89a924097e1a17bf61aae9d7d398717fb6a59db/morps/prover/sha256-clear.patch).
+To regenerate all fixtures from this branch, set `MORPS` to a new absolute
+checkout path. The commands retrieve the patch directly from the prover commit.
 
 ```sh
+git fetch origin codex/morps-sha256-prover
+NATIVE_PATCH=$(mktemp)
+git show a89a924097e1a17bf61aae9d7d398717fb6a59db:morps/prover/sha256-clear.patch > "$NATIVE_PATCH"
 git clone https://github.com/idealgroup/MORPS.git "$MORPS"
 git -C "$MORPS" checkout 24c2a228ae79e6d1f4c6eea8fb42041ca237f69b
+git -C "$MORPS" apply "$NATIVE_PATCH"
 (
   cd "$MORPS"
-  cargo run --locked --release -p morps-snark --example emit_fixtures
-  cargo test --locked --release -p morps-decider --test all -- a_clear_proof_is_decided_from_its_files
+  export RAYON_NUM_THREADS=1
+  cargo run --locked --profile check-release -p morps-snark --example emit_fixtures -- --fold-inputs
+  cargo run --locked --profile check-release -p morps-snark --example emit_fixtures --features sha256-clear
 )
 python3 morps/tools/extract.py "$MORPS"
 git diff --exit-code -- morps/fixtures
 ```
 
-## What the scripts verify
+The first invocation uses ordinary SHA3-256. The second is an isolated
+SHA-256 build. Read `docs/sha256-clear.md` in the patched MORPS tree
+for native checks and the boundary between the two processes.
 
-* [Extraction](tools/extract.py) admits the family with the upstream Python decider, reads the artifact and CART matrices and records the sponge framing using message indices. The 3,967 nodes, matrix calls and query layout form the static program. The proof and the reference outputs live in separate files. Script construction uses only the fixed profile and destination.
-* [The engine](tools/engine.py) evaluates SHA3-256 with 117 Keccak-f permutations, including the multi-block transcript. It represents field coefficients as individual byte lanes and reduces convolution products in GF(2^128) using the polynomial x^128 + x^7 + x^2 + x + 1. The compiler emits 57,771 field products, including squarings. The original proof retains SHA3-256 throughout.
-* [The level verifier](tools/level.py) reads the proof messages, derives the challenges and checks the four Ligero openings. The host checks file framing and expands the deduplicated advice into query order. Script derives the same query positions, checks paths against the transcript-bound cap and compares the column folds with the encoded row. The tape checks include the dense and sparse matrix evaluations, the 128×128 linear map and the final relations.
-* [The spending program](tools/demo.py) binds the live values between stages with SHA-256 and commits to the next script and payment using the shared [transaction helpers](../goat-whir/tools/chain.py). The final payment includes a zero-value OP_RETURN with the SHA-256 digest of the 25 outputs in tape order, each encoded in 128 low-bit-first byte lanes. This receipt exposes a commitment to the computed outputs. Anyone who requires a specific result should compare that commitment to the expected value.
+For the optional [opcode and digest comparison](reports/cross-check.json),
+build the profiling meter in a separate GSR checkout at commit
+`f17d045` from [PR 18](https://github.com/ekrembal/gsr-stark-verifier/pull/18).
+Set `PROFILE` to that checkout's absolute path. After generating the
+proofs and running the regtest, run the following from the repository root.
+
+```sh
+cd morps
+PYTHONPATH="$PROFILE/goat-whir/tools:$MORPS/python" python3 tools/cross_check.py "$MORPS/python/fixtures/clear-sha256"
+```
+
+A fresh regtest creates new transaction identifiers. The script, proof,
+weight and charges for this fixture should match the report.

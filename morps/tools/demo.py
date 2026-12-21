@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a clear MORPSP01 proof across linked, metered GSR transactions."""
+"""Verify a clear MORPSP01 proof in one metered GSR transaction."""
 
 import argparse
 import hashlib
@@ -22,19 +22,14 @@ from chain import (
     CScript,
     CTransaction,
     CTxOut,
-    authenticate_state,
-    lock_successor,
+    bundle,
     optimize,
     spend,
     taproot_construct,
 )
-from gsr import Script, assemble, compact, op_success_offsets
+from gsr import Script, assemble, op_success_offsets
 from paths import BITCOIN_SOURCE
 from run import regtest, summary
-
-# Static funding targets in weight units. No proof or evaluation is used
-# during compilation. Push and drop the extra bytes inside each leaf.
-WEIGHT = (290000, 260000, 245000)
 
 
 def receipt_output(digest):
@@ -45,137 +40,50 @@ class Verifier:
     def __init__(self, destination=DEST):
         self.profile = json.loads((FIX / "clear.json").read_text())
         self.tape = program(self.profile)
-        incoming = []
-        self.parts = []
-        for step in self.tape.steps:
-            self.parts.append(Stage(step, incoming))
-            incoming = step.outputs
-        self.payment = CTxOut(AMOUNT - len(self.parts) * FEE, CScript(destination))
-        self.padding = []
-        self.leaves = []
-        next_hash = None
-        for i in reversed(range(len(self.parts))):
-            part = self.parts[i]
-            auth = authenticate_state() if i else Script()
-            script = part.prefix(auth)
-            if next_hash is not None:
-                script.extend(lock_successor(next_hash, amount=AMOUNT - (i + 1) * FEE))
-            else:
-                # Bind the 25 public outputs to the payment's receipt.
-                prefix = (
-                    self.payment.serialize()
-                    + receipt_output(bytes(32)).serialize()[:-32]
-                )
-                script.extend(
-                    assemble(
-                        [
-                            "SHA256",
-                            prefix,
-                            "SWAP",
-                            "CAT",
-                            OUTPUTS,
-                            "TX",
-                            "EQUALVERIFY",
-                            1,
-                        ]
-                    )
-                )
-            raw = bytes(script.code)
-            if i:
-                raw = optimize(raw)
-            items = part.incoming + part.step.inputs
-            # Non-witness base (one P2TR input and payment), marker+flag,
-            # stack count, witness, control block and the script prefix.
-            base = (
-                94 * 4
-                + 2
-                + len(compact(len(items) + 2))
-                + sum(len(compact(v.size)) + v.size for v in items)
-            )
-            base += len(raw) + len(compact(len(raw))) + (66 if i else 34)
-            if not self.leaves:
-                base += 4 * len(receipt_output(bytes(32)).serialize())
-            n = max(0, WEIGHT[i] - base)
-            if n:
-                # The serialized script is already over 65535 bytes.
-                assert len(raw) > 65535
-                padding = bytes(Script().data(bytes(n)).op("DROP").code)
-                raw += padding
-                n = len(padding)
-            self.padding.insert(0, n)
-            if op_success_offsets(raw):
-                raise ValueError("OP_SUCCESS in MORPS verifier")
-            leaf = ("verify", raw, LEAF)
-            self.leaves.insert(0, leaf)
-            tree = taproot_construct(NUMS, [leaf])
-            next_hash = tree.leaves["verify"].leaf_hash
-        self.funding = tree
-        self.prevout = CTxOut(AMOUNT, tree.scriptPubKey)
+        self.part = Stage(self.tape.current, [])
+        self.payment = CTxOut(AMOUNT - FEE, CScript(destination))
+        # The verifier computes the receipt over all 25 public outputs.
+        prefix = self.payment.serialize() + receipt_output(bytes(32)).serialize()[:-32]
+        script = self.part.prefix(Script())
+        script.extend(
+            assemble(["SHA256", prefix, "SWAP", "CAT", OUTPUTS, "TX", "EQUALVERIFY", 1])
+        )
+        self.script = optimize(bytes(script.code))
+        if op_success_offsets(self.script):
+            raise ValueError("OP_SUCCESS in MORPS verifier")
+        self.funding = taproot_construct(NUMS, [("verify", self.script, LEAF)])
+        self.prevout = CTxOut(AMOUNT, self.funding.scriptPubKey)
 
     def spends(self, proof, txid=0, index=0):
         data = expand(self.profile, proof)
         if len(data) != self.tape.length:
             raise ValueError("wrong proof length")
-        current = self.funding
-        txs = []
-        state = []
-        for i, part in enumerate(self.parts):
-            items = state + [
-                data[v.offset : v.offset + v.size] for v in part.step.inputs
-            ]
-            state, _ = part.evaluate(items)
-            digest = hashlib.sha256(b"".join(state)).digest()
-            if i + 1 < len(self.parts):
-                successor = taproot_construct(
-                    NUMS, [self.leaves[i + 1], (None, b"\x6a\x20" + digest, 0xC0)]
-                )
-                out = CTxOut(AMOUNT - (i + 1) * FEE, successor.scriptPubKey)
-                tx = spend(current, items, out, txid, index)
-                current = successor
-            else:
-                tx = spend(current, items, self.payment, txid, index)
-                tx.vout.append(receipt_output(digest))
-            txs.append(tx)
-            txid, index = tx.txid_int, 0
-        return txs
+        items = [data[v.offset : v.offset + v.size] for v in self.part.step.inputs]
+        state, _ = self.part.evaluate(items)
+        digest = hashlib.sha256(b"".join(state)).digest()
+        tx = spend(self.funding, items, self.payment, txid, index)
+        tx.vout.append(receipt_output(digest))
+        return [tx]
 
 
 def report(v, proof, txs):
-    stages = []
-    prev = v.prevout
-    for tx, part, pad in zip(txs, v.parts, v.padding, strict=True):
-        row = summary(tx, prev)
-        row.update(
-            name=part.step.name,
-            funding_bytes=pad,
-            unpadded_script_bytes=row["script_bytes"] - pad,
-            unpadded_weight=row["transaction_weight"] - pad,
-        )
-        stages.append(row)
-        prev = tx.vout[0]
-    keys = [
-        "transaction_weight",
-        "varops",
-        "script_bytes",
-        "unrolled_bytes",
-        "funding_bytes",
-        "unpadded_script_bytes",
-        "unpadded_weight",
-    ]
+    (tx,) = txs
     return {
+        **summary(tx, v.prevout),
         "node_commit": subprocess.check_output(
             ["git", "-C", BITCOIN_SOURCE, "rev-parse", "HEAD"], text=True
         ).strip(),
-        "morps_commit": "24c2a228ae79e6d1f4c6eea8fb42041ca237f69b",
+        "morps_base_commit": "24c2a228ae79e6d1f4c6eea8fb42041ca237f69b",
         "proof_bytes": len(proof),
-        "proof_sha3_256": hashlib.sha3_256(proof).hexdigest(),
+        "proof_sha256": hashlib.sha256(proof).hexdigest(),
         "artifact": v.profile["key"],
         "funding_script_pubkey": v.funding.scriptPubKey.hex(),
-        "output_commitment": txs[-1].vout[1].scriptPubKey[2:].hex(),
-        "permutations": v.tape.permutations,
+        "output_commitment": tx.vout[1].scriptPubKey[2:].hex(),
+        "proof_hashes": v.tape.hashes,
         "field_products": v.tape.products,
-        "totals": {k: sum(row[k] for row in stages) for k in keys},
-        "stages": stages,
+        "hint_bytes": sum(v.size for v in v.part.step.inputs if v.label == "conjugate"),
+        "vsize_bip141": tx.get_vsize(),
+        "padding_bytes": 0,
     }
 
 
@@ -209,6 +117,8 @@ def main():
         txs = v.spends(proof)
     data = report(v, proof, txs)
     (BUILD / "cost-report.json").write_text(json.dumps(data, indent=2) + "\n")
+    (BUILD / "verifier.bin").write_bytes(v.script)
+    (BUILD / "bundle.json").write_text(json.dumps(bundle(txs[0])) + "\n")
     print(json.dumps(data, indent=2))
 
 

@@ -2,10 +2,14 @@
 
 import hashlib
 
-from engine import ONE, SPREAD, ZERO, Engine, lanes
+from dual import checked_points, conjugated_rows
+from engine import CHUNK, ONE, ZERO, Engine, lanes, spread
+
+# isort: split
+from binary_field import poly_mul
 
 
-def calls(profile, messages, cat, sha3, half):
+def calls(profile, messages, cat, sha256, half):
     digests = []
     for layout in profile["hashes"]:
         data = [
@@ -16,7 +20,7 @@ def calls(profile, messages, cat, sha3, half):
             else bytes.fromhex(x)
             for x in layout
         ]
-        digests.append(sha3(cat(*data)))
+        digests.append(sha256(cat(*data)))
     return [half(digests[i], j) for i, j in profile["challenges"]]
 
 
@@ -38,7 +42,7 @@ def expand(profile, proof):
         profile,
         words,
         lambda *xs: b"".join(xs),
-        lambda msg: hashlib.sha3_256(msg).digest(),
+        lambda msg: hashlib.sha256(msg).digest(),
         lambda d, j: d[16 * j : 16 * (j + 1)],
     )
     positions = [
@@ -59,12 +63,26 @@ def expand(profile, proof):
         k = wire.index(pos)
         out += tail[4 + size * k : 4 + size * (k + 1)]
         out += tail[offset + path * k : offset + path * (k + 1)]
+    # Select the shorter direction around the 128-element Frobenius
+    # cycle. The script checks these conversions against the original
+    # transcript-bound messages using the complementary squarings.
+    for node in profile["nodes"]:
+        if node[0] == "frob" and node[2] > 64:
+            kind, idx, *_ = profile["nodes"][node[1]]
+            if kind != "msg":
+                continue
+            x = int.from_bytes(words[idx], "little")
+            for _ in range(node[2]):
+                x = poly_mul(x, x)
+            out.extend(x.to_bytes(16, "little"))
     return bytes(out)
 
 
 def absorb(t, profile):
     messages = [t.read(16, "message") for _ in range(profile["messages"])]
-    draws = calls(profile, messages, t.cat, t.sha3, lambda v, k: t.part(v, 16 * k, 16))
+    draws = calls(
+        profile, messages, t.cat, t.sha256, lambda v, k: t.part(v, 16 * k, 16)
+    )
     return messages, draws
 
 
@@ -100,7 +118,7 @@ def queries(t, o, msgs, ch):
         pos = ch[q]
         column = t.read(16 * o["rows"], "column")
         assert column.size <= 128
-        digest = t.sha3(t.cat(column, bytes(128 - column.size) + b"\x10"))
+        digest = t.sha256(t.cat(column, bytes(128 - column.size) + b"\x10"))
         for i in range(o["levels"]):
             sibling = t.read(32, "sibling")
             # All decisions come from the in-script transcript.
@@ -109,7 +127,7 @@ def queries(t, o, msgs, ch):
                 [digest, sibling, pos],
                 [i, "RSHIFT", 1, "AND", 0, "NUMEQUAL", "NOTIF", "SWAP", "ENDIF", "CAT"],
             )
-            digest = t.sha3(t.cat(pair, bytes(64) + b"\x11"))
+            digest = t.sha256(t.cat(pair, bytes(64) + b"\x11"))
         cap = t.emit(
             32,
             [root, pos],
@@ -160,6 +178,7 @@ def tape(t, profile, msgs, ch):
     public = bytes.fromhex(profile["public"]) + bytes(32)
     values = []
     leaves = {}
+    points, skip = checked_points(profile) if "dual" in profile else ([], set())
 
     def leaf(index):
         if index in leaves:
@@ -171,7 +190,11 @@ def tape(t, profile, msgs, ch):
                 inputs.append(values[a[1]])
             else:
                 inputs.extend(leaf(a[1])[a[2] : a[3]])
-        if kind == "level.matrix_mle" and "identity" in profile:
+        if kind == "core.linear_map" and index == 7:
+            outputs = conjugated_rows(
+                t, profile["dual"], [t.convert(ch[k]) for k in points], low_corner
+            )
+        elif kind == "level.matrix_mle" and "identity" in profile:
             n = profile["identity"]
             val = t.product(
                 t.total([ONE, a, b])
@@ -184,9 +207,11 @@ def tape(t, profile, msgs, ch):
         leaves[index] = outputs
         return outputs
 
-    for node in profile["nodes"]:
+    for pos, node in enumerate(profile["nodes"]):
         kind, i, *args = node
-        if kind == "const":
+        if pos in skip:
+            value = values[i]
+        elif kind == "const":
             value = lanes(i)
         elif kind == "input":
             value = t.convert(public[16 * i : 16 * (i + 1)])
@@ -200,6 +225,12 @@ def tape(t, profile, msgs, ch):
             value = t.total(t.mul(values[j], lanes(c)) for j, c in i)
         elif kind == "mul":
             value = t.mul(values[i], values[args[0]])
+        elif kind == "frob" and args[0] > 64 and profile["nodes"][i][0] == "msg":
+            value = t.convert(t.read(16, "conjugate"))
+            check = value
+            for _ in range(128 - args[0]):
+                check = t.mul(check, check)
+            t.check(check, values[i])
         elif kind in ("sq", "frob"):
             value = values[i]
             for _ in range(args[0] if args else 1):
@@ -236,18 +267,16 @@ def leaf_call(t, p, kind, params, inputs, matrix, msgs):
         # shared by all entries. Fold column coordinates first (row-major).
         rows = []
         for i in range(1 << nr):
-            # Split where a row has just finished, so only its folded
-            # result and the rest of the live tape cross the boundary.
-            if matrix == 0 and i == 2:
-                t.stage("matrices")
             cells = []
-            for k, v in enumerate(raw[i << nc : (i + 1) << nc]):
-                # Spend available script bytes on pre-expanded constants
-                # before falling back to a 16-byte push and in-script spread.
-                if matrix == 0 and i == 0 and k < 768:
-                    cells.append(t.emit(128, [lanes(v)], []))
-                else:
-                    cells.append(t.emit(128, [v.to_bytes(16, "little")], SPREAD))
+            step = min(CHUNK, 1 << nc)
+            for off in range(i << nc, (i + 1) << nc, step):
+                vals = raw[off : off + step]
+                if step != CHUNK:
+                    cells.extend(lanes(v) for v in vals)
+                    continue
+                packed = b"".join(v.to_bytes(16, "little") for v in vals)
+                expanded = t.emit(128 * CHUNK, [packed], spread(CHUNK))
+                cells.extend(t.split(expanded, 128))
             rows.append(low_corner(t, cells, col[:nc]))
         folded = low_corner(t, rows, row[:nr])
         return [t.mul(folded, t.product(t.add(ONE, x) for x in row[nr:] + col[nc:]))]
@@ -258,21 +287,6 @@ def leaf_call(t, p, kind, params, inputs, matrix, msgs):
         assert params == [7, 0, 0, 128]
         u = [t.convert(msgs[i]) for i in p["opening"]["message"]]
         return [low_corner(t, u, inputs)]
-    if kind == "core.linear_map":
-        # Untwisted duals. Each row of the 128x128 matrix is the
-        # componentwise square of the next (cyclically).
-        assert matrix == 4 and params == [128, 128]
-        row = [t.emit(128, [lanes(c)], []) for c in p["dual"]]
-        out = [None] * 128
-        for i in range(128):
-            # The split after 54 rows keeps both spends below their
-            # unrolling and varops limits for this verifier artifact.
-            if i == 54:
-                t.stage("decide")
-            if i:
-                row = [t.mul(x, x) for x in row]
-            out[-i] = t.total(t.mul(x, y) for x, y in zip(row, inputs, strict=True))
-        return out
     raise ValueError(kind)
 
 

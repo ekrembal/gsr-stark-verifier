@@ -1,0 +1,29 @@
+[
+  {
+    "name": "left",
+    "directory": "clear-sha3-inputs",
+    "proof_bytes": 8070,
+    "proof_sha256": "e11097bf3672a67204f1bc674a685211d8c7ca4bb23f0f6c495444c5bf497011",
+    "outputs_sha256": "d8a6befe3572326aa0fba4cdd560cbf8a6172466c6bbcfef27d6f78712b01b45",
+    "key": "fe18f66a4f2ffcc1cfdb3033d63141e77dbb383f270301d07ed27cd6c672afdc",
+    "after": "087e2ef9831478c33387b7a5825b53a7"
+  },
+  {
+    "name": "right",
+    "directory": "clear-sha3-inputs",
+    "proof_bytes": 8070,
+    "proof_sha256": "b459a84b5648361a1d6e31d56eab5b659a182cdc8466a9e6638c1ae87737a558",
+    "outputs_sha256": "692c8f564bd39a44ef6eea56692956dd57d39a906bb120fad6b823375d117e8f",
+    "key": "fe18f66a4f2ffcc1cfdb3033d63141e77dbb383f270301d07ed27cd6c672afdc",
+    "after": "636ed70e420f47c490731dedc08fe11c"
+  },
+  {
+    "name": "clear",
+    "directory": "clear-sha256",
+    "proof_bytes": 8070,
+    "proof_sha256": "b4019a4175bdb88a519e5e08cb57858a2da619d0ca44efb0410f0fd1b79ffa60",
+    "outputs_sha256": "4929c6ee079665a933d7d0dae4817bc8b798e49a8107a72751bb93c1a6c61699",
+    "key": "527c8af3c3253b9e01e232e393c3670fc7d8fa26073ad37f62ea96f8a57b0292",
+    "after": "385a7f729d3cbd61e35d9bb02f080eae"
+  }
+]

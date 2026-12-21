@@ -1,0 +1,1000 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e89e57d5ca6779459ed16ef9053bd653f9f0d03d..6ad6515b5bea099ed913dc2e1ebc8647918883eb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -221,6 +221,7 @@ dependencies = [
+  "morps-field",
+  "morps-hash",
+  "rayon",
++ "sha2",
+  "sha3",
+ ]
+
+@@ -321,6 +322,17 @@ dependencies = [
+  "crossbeam-utils",
+ ]
+
++[[package]]
++name = "sha2"
++version = "0.10.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "digest",
++]
++
+ [[package]]
+ name = "sha3"
+ version = "0.10.9"
+diff --git a/docs/sha256-clear.md b/docs/sha256-clear.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..56576b559dd998149737458a40d2a3fd78c7d147
+--- /dev/null
++++ b/docs/sha256-clear.md
+@@ -0,0 +1,69 @@
++# SHA-256 for a terminal clear fold
++
++## 1. Hash selection and scope
++
++The default build uses SHA3-256. A separate build of the fixture emitter
++with `morps-snark/sha256-clear` selects RustCrypto SHA-256 for a standalone
++clear level. The feature selects the protocol hash across that build.
++Keep the two runs in separate processes. Cargo unifies features in a
++dependency graph.
++
++The frame layout in [hash-function.md](hash-function.md) is unchanged.
++The 136-byte units delimit MORPS frames. RustCrypto handles SHA-256
++blocks and padding. Transcript calls return 32 bytes, split into two
++16-byte challenges. The previous digest and chain tag begin the next
++call. The Ligero tree uses the same tagged leaf and node preimages.
++The profile also hashes artifacts, family manifests, CART files and
++matrix identities with SHA-256. The built-in dual matrix takes its
++identity from its serialized CART definition.
++
++The opening has four queries, no salts and no grinding. The test workload
++is the fold-only level in `morps_snark::testing::on_disk` over three matrices
++and a 1,024-bit witness. Its clear artifact uses MORPSC20 and its proof
++uses MORPSP01. The verifier must be configured for the intended profile
++and the corresponding key. The file magic alone does not select a hash.
++
++## 2. Generating the proofs
++
++Run the following from the checkout root. The two commands replace the
++generated directories listed below.
++
++```sh
++export RAYON_NUM_THREADS=1
++cargo run --locked --profile check-release -p morps-snark --example emit_fixtures -- --fold-inputs
++cargo run --locked --profile check-release -p morps-snark --example emit_fixtures --features sha256-clear
++```
++
++1. The first command writes two SHA3-256 proofs under
++   `python/fixtures/clear-sha3-inputs`. Both use the same matrix seed
++   (0xDEC1). The inputs use seeds 2 and 3. The decider loads both proofs
++   from disk, checks the outgoing claims against the matrices and exports
++   25 little-endian field elements per proof.
++2. The second command reconstructs the two accumulators with
++   `CompiledShape::accumulator_at`. It folds them using the witness from
++   seed 4, writes `python/fixtures/clear-sha256/clear.morpsp` and verifies
++   it from disk. It also writes `python/fixtures/lin-sha256.json`.
++   The ordinary SHA3-256 fixtures are left alone.
++
++The two output files are a trusted handoff between fixture generators.
++The clear fold commits to the claims. It contains no recursive verification
++of the two child proofs. Their provenance must be checked separately.
++The private witness, inputs and setup are deterministic test data.
++No deployed application, hiding proof or recursive Keccak circuit is
++instantiated. Keccak state export and ratcheting are unsupported in the
++terminal build. The default PRG and the recursive circuit are unchanged.
++
++## 3. Checking the results
++
++In Python, load each SHA3-256 directory using the ordinary
++`morpsa.loader.decider_for`. Create a fresh decider and perform the entire
++SHA-256 decision inside `with morpsa.digest.sha256_clear():`, including
++directory loading. The context restores the prior digest at exit.
++
++```sh
++cargo test --locked --profile check-release -p morps-hash --features sha256-clear --test sha256_clear
++cargo test --locked --profile check-release -p morps-artifact --features morps-hash/sha256-clear --lib -- leaf::tests::the_maps
++cargo test --locked --profile check-release -p morps-artifact --lib -- leaf::tests::the_maps
++cargo test --locked --profile check-release -p morps-decider --test all -- a_clear_proof_is_decided_from_its_files
++PYTHONPATH=python python3 -m morpsa.test_kats
++```
+diff --git a/morps-artifact/src/family.rs b/morps-artifact/src/family.rs
+index 1b8296840547403f42acf893fff4b849ca2ee030..0cf6c6f6f48c0461270ac77b50b90a639fd5e81a 100644
+--- a/morps-artifact/src/family.rs
++++ b/morps-artifact/src/family.rs
+@@ -147,7 +147,7 @@ impl Manifest {
+     /// of the manifest's bytes under [`morps_hash::domain::FAMILY`], a family
+     /// of one role's included.
+     pub fn key(&self) -> [u8; 32] {
+-        let mut h = morps_hash::Framed::new(morps_hash::domain::FAMILY);
++        let mut h = morps_hash::ProtocolFramed::new(morps_hash::domain::FAMILY);
+         h.absorb(&self.encode());
+         h.finish()
+     }
+diff --git a/morps-artifact/src/leaf.rs b/morps-artifact/src/leaf.rs
+index a339627cf688b7da33cec9d236661fb8e295e060..fc2aaf81fc92936d1feb267584e8fd51b9b15c12 100644
+--- a/morps-artifact/src/leaf.rs
++++ b/morps-artifact/src/leaf.rs
+@@ -355,10 +355,13 @@ pub fn untwisted_duals_artifact() -> Vec<u8> {
+ /// `the_maps_are_the_matrices_they_name` holds to the file's
+ /// ([`untwisted_duals_artifact`]) and `the_maps_hashes_are_pinned` pins.
+ pub fn untwisted_duals_hash() -> [u8; 32] {
+-    [
+-        0xc3, 0xc9, 0x7c, 0xf9, 0x68, 0x2b, 0x3e, 0x24, 0x23, 0xa9, 0x74, 0x07, 0x91, 0xe2, 0x88, 0x57, 0xd4, 0x59, 0x25, 0x86, 0xc9, 0xb7, 0x1a, 0x02, 0x20,
+-        0x53, 0x6e, 0xbe, 0x7c, 0xf7, 0x92, 0x82,
+-    ]
++    // This builtin must use the same content digest as the active CART reader.
++    static HASH: OnceLock<[u8; 32]> = OnceLock::new();
++    *HASH.get_or_init(|| {
++        let bytes = morps_cart::AlignedBytes::from_slice(&untwisted_duals_artifact());
++        let a = morps_cart::Artifact::parse(&bytes).expect("valid builtin artifact");
++        a.matrix(a.matrix_by_name(UNTWISTED_DUALS).expect("builtin present")).expect("valid builtin matrix").content_hash()
++    })
+ }
+
+ /// [`UNTWISTED_DUALS`] as the leaf a verifier calls: the same rows,
+@@ -393,7 +396,11 @@ mod tests {
+     fn the_maps_hashes_are_pinned() {
+         use expect_test::expect;
+         // `pcs.untwisted_duals` (`docs/matrix-catalog.md` §4.12).
+-        expect!["c3c97cf9682b3e2423a9740791e28857d4592586c9b71a0220536ebe7cf79282"].assert_eq(&hex(&untwisted_duals_hash()));
++        let expected = match morps_hash::PROFILE {
++            morps_hash::Profile::Sha3 => expect!["c3c97cf9682b3e2423a9740791e28857d4592586c9b71a0220536ebe7cf79282"],
++            morps_hash::Profile::Sha256Clear => expect!["a20ec39b71c61adcc18c954cf8dc98f9bf6ce5c65591a542d948ee1ed8d2ca57"],
++        };
++        expected.assert_eq(&hex(&untwisted_duals_hash()));
+     }
+
+     /// `Matrix::apply` on the parsed CART file is `LinearMap::eval` on the same
+diff --git a/morps-cart/src/canon.rs b/morps-cart/src/canon.rs
+index abf3a0123a6afc47a550bab18701c81115ac3250..d1035effd431927170020c557b7a5e8fa7a86514 100644
+--- a/morps-cart/src/canon.rs
++++ b/morps-cart/src/canon.rs
+@@ -9,7 +9,7 @@
+ //! encoding. There is no sort but `Sum`'s, no folding and no truncation.
+
+ use morps_field::ZipEq;
+-use morps_hash::Sponge;
++use morps_hash::ProtocolSponge as Sponge;
+
+ use crate::affine::Affine;
+ use crate::matrix::Matrix;
+@@ -37,7 +37,7 @@ impl Sink for Vec<u8> {
+     }
+ }
+
+-/// SHA3-256 fed through a buffer: the encoding writes a few bytes at a
++/// The protocol digest fed through a buffer: the encoding writes a few bytes at a
+ /// time, and the hasher's per-call overhead would otherwise dominate.
+ struct Hashing {
+     hash: Sponge,
+@@ -55,7 +55,7 @@ impl Hashing {
+
+     fn finish(mut self) -> [u8; 32] {
+         self.hash.absorb(&self.buf);
+-        self.hash.finalize_sha3()
++        self.hash.finalize_protocol()
+     }
+ }
+
+@@ -310,7 +310,7 @@ impl Matrix<'_> {
+         Some(hash_of(&self.header(), tail, None))
+     }
+
+-    /// SHA3-256 over [`HASH_DOMAIN`] followed by `Matrix::canonical_bytes`,
++    /// The protocol digest over [`HASH_DOMAIN`] followed by `Matrix::canonical_bytes`,
+     /// written straight into the hash, never held.
+     pub fn content_hash(&self) -> [u8; 32] {
+         hash_of(&self.header(), self.root(), None)
+diff --git a/morps-cart/src/format/read.rs b/morps-cart/src/format/read.rs
+index 6aeba20fc3be01272787a9c566c177b71e470dbb..40f955101cb97d0112bc921b4a0fa1139ebf0ed6 100644
+--- a/morps-cart/src/format/read.rs
++++ b/morps-cart/src/format/read.rs
+@@ -14,13 +14,13 @@
+ use crate::error::{Error, Result};
+ use crate::format::types::*;
+
+-/// Plain SHA3-256 over a file's bytes — the file digest of §8.
++/// The protocol digest of a file's bytes (§8, docs/sha256-clear.md §1).
+ ///
+ /// Free-standing on purpose: a corrupt or unparseable file still has a
+ /// digest, and a tool that only needs to identify a file should not have to
+ /// validate it first.
+ pub fn file_digest(bytes: &[u8]) -> [u8; 32] {
+-    morps_hash::sha3_256(bytes)
++    morps_hash::protocol_digest(bytes)
+ }
+
+ /// The string table of §3.3. Ids index it; id 0 is the empty string.
+diff --git a/morps-core/src/query.rs b/morps-core/src/query.rs
+index 4062658e2b875d9e7933bcae99f19f3f702f87fa..7a17532319e6001c807501755c9a45cd6bffa264 100644
+--- a/morps-core/src/query.rs
++++ b/morps-core/src/query.rs
+@@ -17,7 +17,7 @@ use std::ops::Range;
+
+ use morps_field::ZipEq;
+ use morps_hash::domain::{MERKLE_LEAF, MERKLE_NODE};
+-use morps_hash::{Digest, Framed, SALT_BYTES};
++use morps_hash::{Digest, ProtocolFramed as Framed, SALT_BYTES};
+
+ use crate::F128;
+ use crate::error::VerifyError;
+diff --git a/morps-core/src/transcript.rs b/morps-core/src/transcript.rs
+index 99a8ac405b1bbe090039b8db7fa1edeab9a55349..a303b9722592678f6840bac77daf6ed8b981f7da 100644
+--- a/morps-core/src/transcript.rs
++++ b/morps-core/src/transcript.rs
+@@ -1,3 +1,5 @@
++//! The standalone final fold substitutes SHA-256 for each call
++//! (docs/sha256-clear.md §1). The default profile uses
+ //! Fiat-Shamir as a chain of SHA3-256 calls (`docs/hash-function.md`
+ //! §3–§4): every call after the opening begins with the previous call's
+ //! digest, the accumulator, and every challenge is a half of one call's
+@@ -70,7 +72,7 @@ pub(crate) const fn wide(tag: u8) -> bool {
+ }
+
+ /// **What the block framing writes into**: the sponge
+-/// ([`morps_hash::Sponge`], a live [`Transcript`]) or the transcript's image
++/// ([`morps_hash::ProtocolSponge`], a live [`Transcript`]) or the transcript's image
+ /// (`crate::absorb`), which replays the framing ([`Framing`]) byte for byte.
+ pub(crate) trait FrameSink {
+     /// Permute into a fresh rate block.
+@@ -82,12 +84,12 @@ pub(crate) trait FrameSink {
+     fn frame(&mut self, off: usize, bytes: &[u8]);
+ }
+
+-impl<O: morps_hash::PermSink> FrameSink for morps_hash::Sponge<O> {
++impl<O: morps_hash::PermSink> FrameSink for morps_hash::ProtocolSponge<O> {
+     fn next_block(&mut self) {
+-        morps_hash::Sponge::next_block(self);
++        morps_hash::ProtocolSponge::next_block(self);
+     }
+     fn next_step(&mut self, _frame: usize) {
+-        morps_hash::Sponge::next_step(self);
++        morps_hash::ProtocolSponge::next_step(self);
+     }
+     fn frame(&mut self, off: usize, bytes: &[u8]) {
+         self.absorb_frame(off, bytes);
+@@ -264,7 +266,7 @@ use morps_hash::WIDTH;
+ pub struct Transcript<O: morps_hash::PermSink = ()> {
+     /// Its sponge, telling `O` of each permutation (`morps_hash::PermSink`:
+     /// `()` tells nothing, `morps_hash::Record` keeps every one).
+-    sponge: morps_hash::Sponge<O>,
++    sponge: morps_hash::ProtocolSponge<O>,
+     /// The block framing's cursors over the open block.
+     framing: Framing,
+     /// The public item the constructor absorbed ([`Transcript::keyed`]),
+@@ -366,11 +368,11 @@ impl Transcript {
+
+     /// A transcript that only shapes a walk under `label`: the same framing and
+     /// block layout over a sponge that does not hash
+-    /// ([`morps_hash::Sponge::shaping`]). Its challenges are generic values, not
++    /// ([`morps_hash::ProtocolSponge::shaping`]). Its challenges are generic values, not
+     /// Fiat–Shamir ones, and it spends no permutation; for a walk whose outcome
+     /// is its shape alone (a level's shape).
+     pub fn shaping(label: &[u8]) -> Self {
+-        let mut t = Self { sponge: morps_hash::Sponge::shaping(), ..Self::from_state([0u8; WIDTH]) };
++        let mut t = Self { sponge: morps_hash::ProtocolSponge::shaping(), ..Self::from_state([0u8; WIDTH]) };
+         t.absorb_bytes(label);
+         t
+     }
+@@ -387,7 +389,7 @@ impl Transcript {
+     /// boundary (e.g. [`Transcript::into_state`]'s output). Positions start as
+     /// a fresh block, as after `ratchet`.
+     pub fn from_state(state: [u8; WIDTH]) -> Self {
+-        Self { sponge: morps_hash::Sponge::from_state(state), framing: Framing::default(), public: Public::NONE }
++        Self { sponge: morps_hash::ProtocolSponge::from_state(state), framing: Framing::default(), public: Public::NONE }
+     }
+ }
+
+@@ -395,7 +397,7 @@ impl<O: morps_hash::PermSink> Transcript<O> {
+     /// [`Transcript::keyed`], its sponge telling `sink` of each permutation.
+     pub fn keyed_in(keyed: Keyed<'_>, sink: O) -> Self {
+         let Keyed { label, public } = keyed;
+-        let mut t = Transcript { sponge: morps_hash::Sponge::new().with_sink(sink), framing: Framing::default(), public: Public::new(public) };
++        let mut t = Transcript { sponge: morps_hash::ProtocolSponge::new().with_sink(sink), framing: Framing::default(), public: Public::new(public) };
+         t.open(label, public);
+         t
+     }
+@@ -442,7 +444,7 @@ impl<O: morps_hash::PermSink> Transcript<O> {
+         self.sponge.into_state()
+     }
+
+-    /// Raw sponge absorb (XOR mode), [`morps_hash::Sponge::absorb`], for the
++    /// Raw sponge absorb (XOR mode), [`morps_hash::ProtocolSponge::absorb`], for the
+     /// raw-sponge KATs. Unframed, outside §4's block layout: it writes at the
+     /// sponge's own absorb position, which while a framed block fills is in
+     /// lane 16, so raw and framed absorbs must not share a block.
+@@ -451,7 +453,7 @@ impl<O: morps_hash::PermSink> Transcript<O> {
+         self.sponge.absorb(input);
+     }
+
+-    /// Raw squeeze, [`morps_hash::Sponge::squeeze`]: at most
++    /// Raw squeeze, [`morps_hash::ProtocolSponge::squeeze`]: at most
+     /// [`morps_hash::SQUEEZE_RATE`] bytes from one permutation. Closes the open
+     /// call first, so the next item begins a chained call on the digest read,
+     /// after the accumulator's slots (`Framing::chained`).
+diff --git a/morps-hash/Cargo.toml b/morps-hash/Cargo.toml
+index 16dac8c701f46633abda0513671d236d2ac5be60..71ba69d9e48a27eaa4030ba887f34323f680d934 100644
+--- a/morps-hash/Cargo.toml
++++ b/morps-hash/Cargo.toml
+@@ -10,6 +10,7 @@ edition = "2024"
+ # arithmetizes a single primitive. See docs/hash-function.md.
+
+ [dependencies]
++sha2 = { version = "0.10.9", optional = true }
+ # For `morps_field::ZipEq`, the length-checked zip (clippy.toml), and
+ # `F128` with `ELEM_BYTES`, the payload slot's width and the PRG's draw.
+ morps-field = { path = "../morps-field" }
+@@ -21,6 +22,7 @@ keccak = { version = "0.1", features = ["asm"] }
+ rayon = "1.10"
+
+ [features]
++sha256-clear = ["dep:sha2"]
+ # The reference check of a cap-based multi-open (`merkle::verify_cap_paths`),
+ # for other crates' tests: a verifier checks paths in the interpreter's
+ # `merkle.path` table (`morps_core::table`); and the one-shot leaf and cap
+diff --git a/morps-hash/src/lib.rs b/morps-hash/src/lib.rs
+index ecb1a292730c92bf460583d148a3b5a2a072263e..3357543e1093eeac5aed2ede575c5078416393a2 100644
+--- a/morps-hash/src/lib.rs
++++ b/morps-hash/src/lib.rs
+@@ -1,3 +1,6 @@
++//! The optional standalone final level selects SHA-256 for proof and
++//! artifact hashing (docs/sha256-clear.md §1). The default profile follows.
++//!
+ //! The single Keccak implementation for the whole stack: one permutation,
+ //! one sponge construction and one domain-tag table, so a recursive
+ //! verifier arithmetizes one primitive for Fiat-Shamir and Merkle trees
+@@ -80,6 +83,28 @@ const _: () = assert!(SQUEEZE_RATE.is_multiple_of(ELEM_BYTES), "a challenge neve
+ /// salt costs no block.
+ pub const MIN_SALTED_BLOCKS: usize = 4;
+
++/// The hash suite in this build (docs/sha256-clear.md §1).
++pub enum Profile {
++    /// Default Keccak-based transcript, artifacts and Merkle tree.
++    Sha3,
++    /// Isolated final clear fold, with SHA-256 at each framed call.
++    Sha256Clear,
++}
++
++/// Active protocol suite.
++#[cfg(feature = "sha256-clear")]
++pub const PROFILE: Profile = Profile::Sha256Clear;
++/// Active protocol suite.
++#[cfg(not(feature = "sha256-clear"))]
++pub const PROFILE: Profile = Profile::Sha3;
++
++#[cfg(feature = "sha256-clear")]
++mod sha256_clear;
++#[cfg(not(feature = "sha256-clear"))]
++pub use self::{Framed as ProtocolFramed, Sponge as ProtocolSponge, sha3_256 as protocol_digest};
++#[cfg(feature = "sha256-clear")]
++pub use sha256_clear::{ProtocolFramed, ProtocolSponge, protocol_digest};
++
+ pub mod batch;
+ pub mod grind;
+ pub mod merkle;
+@@ -328,6 +353,11 @@ impl Sponge {
+ }
+
+ impl<O: PermSink> Sponge<O> {
++    /// Finalize a raw digest for the default protocol profile.
++    pub fn finalize_protocol(&mut self) -> Digest {
++        self.finalize_sha3()
++    }
++
+     /// This sponge, its permutations told to `sink` from here on.
+     pub fn with_sink<P: PermSink>(self, sink: P) -> Sponge<P> {
+         let Self { lanes, absorb_pos, squeeze_pos, pending, permutation, sink: _ } = self;
+@@ -933,18 +963,18 @@ pub fn sha3_256(data: &[u8]) -> Digest {
+ /// `data`, with no salt and no length prefix (see [`Framed`] on lengths).
+ #[cfg(any(test, feature = "testing"))]
+ pub fn hash_leaf(data: &[u8]) -> Digest {
+-    let mut f = Framed::new(domain::MERKLE_LEAF);
++    let mut f = ProtocolFramed::new(domain::MERKLE_LEAF);
+     f.absorb(data);
+     f.finish()
+ }
+
+ /// [`hash_leaf`] with a **hiding** salt in the side channel
+-/// ([`Framed::with_salt`]): the same block count as the plain leaf from
++/// ([`ProtocolFramed::with_salt`]): the same block count as the plain leaf from
+ /// [`MIN_SALTED_BLOCKS`] up. The hiding zk-Ligero column leaf
+ /// (`morps_pcs::ligero`).
+ #[cfg(any(test, feature = "testing"))]
+ pub fn hash_leaf_salted(salt: &[u8; SALT_BYTES], data: &[u8]) -> Digest {
+-    let mut f = Framed::new(domain::MERKLE_LEAF).with_salt(Some(salt), data.len());
++    let mut f = ProtocolFramed::new(domain::MERKLE_LEAF).with_salt(Some(salt), data.len());
+     f.absorb(data);
+     f.finish()
+ }
+@@ -952,26 +982,26 @@ pub fn hash_leaf_salted(salt: &[u8; SALT_BYTES], data: &[u8]) -> Digest {
+ /// Merkle interior node: [`Framed`] under [`domain::MERKLE_NODE`] over
+ /// `left ‖ right`. Fixed 64-byte payload, one permutation.
+ pub fn hash_node(left: &Digest, right: &Digest) -> Digest {
+-    let mut f = Framed::new(domain::MERKLE_NODE);
++    let mut f = ProtocolFramed::new(domain::MERKLE_NODE);
+     f.absorb(left);
+     f.absorb(right);
+     f.finish()
+ }
+
+ /// Two [`hash_node`]s at once: `[hash_node(l0, r0), hash_node(l1, r1)]`,
+-/// one paired permutation ([`Framed::absorb_pair`]).
++/// one paired permutation ([`ProtocolFramed::absorb_pair`]).
+ pub fn hash_node_pair(l0: &Digest, r0: &Digest, l1: &Digest, r1: &Digest) -> [Digest; 2] {
+-    let (mut a, mut b) = (Framed::new(domain::MERKLE_NODE), Framed::new(domain::MERKLE_NODE));
+-    Framed::absorb_pair(&mut a, &mut b, l0, l1);
+-    Framed::absorb_pair(&mut a, &mut b, r0, r1);
+-    Framed::finish_pair(a, b)
++    let (mut a, mut b) = (ProtocolFramed::new(domain::MERKLE_NODE), ProtocolFramed::new(domain::MERKLE_NODE));
++    ProtocolFramed::absorb_pair(&mut a, &mut b, l0, l1);
++    ProtocolFramed::absorb_pair(&mut a, &mut b, r0, r1);
++    ProtocolFramed::finish_pair(a, b)
+ }
+
+ /// Cap digest: [`Framed`] under [`domain::MERKLE_CAP`] over the entries,
+ /// one flat absorb.
+ #[cfg(any(test, feature = "testing"))]
+ pub fn hash_cap(cap: &[Digest]) -> Digest {
+-    let mut f = Framed::new(domain::MERKLE_CAP);
++    let mut f = ProtocolFramed::new(domain::MERKLE_CAP);
+     // SAFETY: `Digest` is `[u8; 32]`, so `cap` is exactly `32·len`
+     // initialized, contiguous, unpadded bytes.
+     let bytes: &[u8] = unsafe { core::slice::from_raw_parts(cap.as_ptr() as *const u8, cap.len() * 32) };
+diff --git a/morps-hash/src/merkle.rs b/morps-hash/src/merkle.rs
+index 23498f4521474d31186f9c5309079f02b9e948d3..8b576c8fc3ae10ce94f7b0c8e7394aa28755bae3 100644
+--- a/morps-hash/src/merkle.rs
++++ b/morps-hash/src/merkle.rs
+@@ -8,7 +8,7 @@
+ //! §4.1). Flat layout: leaves first, then each interior level, root last
+ //! — `2n − 1` digests for `n` leaves.
+
+-use crate::{Digest, Framed, SALT_BYTES, domain, hash_node, hash_node_pair};
++use crate::{Digest, ProtocolFramed as Framed, SALT_BYTES, domain, hash_node, hash_node_pair};
+ #[cfg(any(test, feature = "testing"))]
+ use morps_field::ZipEq;
+ use rayon::prelude::*;
+diff --git a/morps-hash/src/sha256_clear.rs b/morps-hash/src/sha256_clear.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c9e01b508307bc8eb9f84bf2fb26018c295b039
+--- /dev/null
++++ b/morps-hash/src/sha256_clear.rs
+@@ -0,0 +1,180 @@
++//! Opt-in SHA-256 backend for the standalone clear level. MORPS framing
++//! defines each preimage. RustCrypto handles all compression and padding.
++//! This profile emits no recursive Keccak permutation witnesses
++//! (docs/sha256-clear.md §1).
++
++use crate::{Digest, MESSAGE_RATE, PermSink, RATE, SALT_BYTES, SLOTS, TAG_CHAIN, WIDTH, framed};
++use morps_field::{ELEM_BYTES, ZipEq};
++use sha2::{Digest as _, Sha256};
++
++/// SHA-256 on a raw byte string.
++pub fn protocol_digest(bytes: &[u8]) -> Digest {
++    Sha256::digest(bytes).into()
++}
++
++/// Hash an explicitly framed Merkle or family message.
++#[derive(Clone)]
++pub struct ProtocolFramed {
++    tag: u8,
++    data: Vec<u8>,
++    salt: Option<[u8; SALT_BYTES]>,
++}
++impl ProtocolFramed {
++    /// Start a message in the upstream domain.
++    pub fn new(tag: u8) -> Self {
++        Self { tag, data: Vec::new(), salt: None }
++    }
++    /// SHA-256 produces no Keccak states.
++    pub fn new_in<O: PermSink>(tag: u8, _sink: O) -> Self {
++        Self::new(tag)
++    }
++    /// Schedule the side-channel bytes.
++    pub fn with_salt(mut self, salt: Option<&[u8; SALT_BYTES]>, _: usize) -> Self {
++        self.salt = salt.copied();
++        self
++    }
++    /// Append payload bytes.
++    pub fn absorb(&mut self, data: &[u8]) {
++        self.data.extend_from_slice(data);
++    }
++    /// Digest the complete upstream tagged layout.
++    pub fn finish(self) -> Digest {
++        protocol_digest(&framed(self.tag, &self.data, self.salt.as_ref()))
++    }
++    /// Append payloads to two independent messages.
++    pub fn absorb_pair(a: &mut Self, b: &mut Self, x: &[u8], y: &[u8]) {
++        a.absorb(x);
++        b.absorb(y);
++    }
++    /// Finalize independent messages in input order.
++    pub fn finish_pair(a: Self, b: Self) -> [Digest; 2] {
++        [a.finish(), b.finish()]
++    }
++}
++
++/// Slots and frame bytes can arrive in either order. Only the open MORPS
++/// block needs random access. Completed blocks stream directly to SHA-256.
++#[derive(Clone)]
++pub struct ProtocolSponge<O: PermSink = ()> {
++    hash: Sha256,
++    block: [u8; RATE],
++    end: usize,
++    read: Option<(Digest, usize)>,
++    sink: O,
++}
++impl Default for ProtocolSponge {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++impl ProtocolSponge {
++    /// Empty standalone transcript.
++    pub fn new() -> Self {
++        Self { hash: Sha256::new(), block: [0; RATE], end: 0, read: None, sink: () }
++    }
++    /// Shaping follows the identical framing.
++    pub fn shaping() -> Self {
++        Self::new()
++    }
++    /// The clear profile starts with an empty state.
++    pub fn from_state(state: [u8; WIDTH]) -> Self {
++        assert_eq!(state, [0; WIDTH], "the SHA-256 clear level has no parent sponge state");
++        Self::new()
++    }
++}
++impl<O: PermSink> ProtocolSponge<O> {
++    /// Keep the caller's bookkeeping sink with the transcript.
++    pub fn with_sink<P: PermSink>(self, sink: P) -> ProtocolSponge<P> {
++        ProtocolSponge { hash: self.hash, block: self.block, end: self.end, read: self.read, sink }
++    }
++    /// Access caller-supplied bookkeeping.
++    pub fn sink_mut(&mut self) -> &mut O {
++        &mut self.sink
++    }
++    /// The transcript's generic nonce search uses cloned hashers.
++    pub fn squeeze_input(&self) -> Option<[u64; 25]> {
++        None
++    }
++    fn start(&mut self) {
++        if let Some((digest, _)) = self.read.take() {
++            self.block[..32].copy_from_slice(&digest);
++            self.block[MESSAGE_RATE] = TAG_CHAIN;
++            self.end = MESSAGE_RATE + 1;
++        }
++    }
++    /// Append unframed bytes.
++    pub fn absorb(&mut self, mut bytes: &[u8]) {
++        while !bytes.is_empty() {
++            self.start();
++            if self.end == RATE {
++                self.flush(RATE);
++            }
++            let n = bytes.len().min(RATE - self.end);
++            self.block[self.end..self.end + n].copy_from_slice(&bytes[..n]);
++            self.end += n;
++            bytes = &bytes[n..];
++        }
++    }
++    fn flush(&mut self, n: usize) {
++        self.hash.update(&self.block[..n]);
++        self.block.fill(0);
++        self.end = 0;
++    }
++    /// Start the next 136-byte MORPS frame within the current SHA call.
++    pub fn next_block(&mut self) {
++        self.start();
++        self.flush(RATE);
++        self.end = MESSAGE_RATE;
++    }
++    /// Write a payload slot.
++    pub fn absorb_slot(&mut self, slot: usize, item: &[u8]) {
++        self.start();
++        assert!(slot < SLOTS && item.len() <= ELEM_BYTES);
++        let at = slot * ELEM_BYTES;
++        self.block[at..at + item.len()].copy_from_slice(item);
++    }
++    /// Merge framing bits into the last eight bytes.
++    pub fn absorb_frame(&mut self, off: usize, bytes: &[u8]) {
++        self.start();
++        let at = MESSAGE_RATE + off;
++        self.end = at + bytes.len();
++        for (b, x) in self.block[at..self.end].iter_mut().zip_eq(bytes) {
++            *b ^= *x;
++        }
++    }
++    /// Finalize one message without Keccak padding.
++    pub fn finalize_protocol(&mut self) -> Digest {
++        self.flush(self.end);
++        std::mem::take(&mut self.hash).finalize().into()
++    }
++    /// Close a hash call and begin the next on its digest.
++    pub fn next_step(&mut self) {
++        let digest = self.finalize_protocol();
++        self.read = Some((digest, 0));
++        self.start();
++    }
++    /// Read up to two field challenges before chaining another digest.
++    pub fn squeeze(&mut self, mut dst: &mut [u8]) {
++        while !dst.is_empty() {
++            if matches!(self.read, Some((_, 32))) {
++                self.start();
++            }
++            if self.read.is_none() {
++                self.read = Some((self.finalize_protocol(), 0));
++            }
++            let (digest, pos) = self.read.as_mut().expect("initialized above");
++            let n = (32 - *pos).min(dst.len());
++            dst[..n].copy_from_slice(&digest[*pos..*pos + n]);
++            *pos += n;
++            dst = &mut dst[n..];
++        }
++    }
++    /// Parent-state handoff is outside the standalone profile.
++    pub fn into_state(self) -> [u8; WIDTH] {
++        panic!("SHA-256 standalone levels cannot export Keccak states")
++    }
++    /// Parent-state handoff is outside the standalone profile.
++    pub fn ratchet(&mut self) {
++        panic!("SHA-256 standalone levels cannot ratchet Keccak states")
++    }
++}
+diff --git a/morps-hash/tests/sha256_clear.rs b/morps-hash/tests/sha256_clear.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..34386360a45cfc845ba64386fff2177e0c79bd14
+--- /dev/null
++++ b/morps-hash/tests/sha256_clear.rs
+@@ -0,0 +1,47 @@
++//! Known answers for the standalone clear profile (docs/sha256-clear.md §1).
++#![cfg(feature = "sha256-clear")]
++
++use morps_hash::{MESSAGE_RATE, ProtocolSponge, TAG_CHAIN, domain, framed, hash_leaf, hash_node, hash_node_pair, protocol_digest};
++use sha2::{Digest as _, Sha256};
++
++fn digest(data: &[u8]) -> [u8; 32] {
++    Sha256::digest(data).into()
++}
++
++#[test]
++fn framed_calls_and_chained_squeezes() {
++    let mut stream = ProtocolSponge::new();
++    let mut preimage = vec![0; MESSAGE_RATE + 1];
++    preimage[..16].fill(0x4c);
++    preimage[MESSAGE_RATE] = 0x03;
++    stream.absorb_frame(0, &[0x03]);
++    stream.absorb_slot(0, &[0x4c; 16]);
++    let first = digest(&preimage);
++    preimage[..MESSAGE_RATE].fill(0);
++    preimage[..32].copy_from_slice(&first);
++    preimage[MESSAGE_RATE] = TAG_CHAIN;
++    let second = digest(&preimage);
++    let mut got = [0; 64];
++    stream.squeeze(&mut got[..16]);
++    stream.squeeze(&mut got[16..49]);
++    stream.squeeze(&mut got[49..]);
++    assert_eq!(got[..32], first);
++    assert_eq!(got[32..], second);
++}
++
++#[test]
++fn file_digest_and_merkle_boundaries() {
++    for n in [0, 1, 55, 56, 64, 127, 128, 129, 135, 136, 137, 256, 2048] {
++        let data = vec![0xf9; n];
++        let mut stream = ProtocolSponge::new();
++        for part in data.chunks(29) {
++            stream.absorb(part);
++        }
++        assert_eq!(stream.finalize_protocol(), digest(&data));
++        assert_eq!(protocol_digest(&data), digest(&data));
++        assert_eq!(hash_leaf(&data), digest(&framed(domain::MERKLE_LEAF, &data, None)));
++    }
++    let [a, b, c, d] = [[1; 32], [2; 32], [3; 32], [4; 32]];
++    assert_eq!(hash_node_pair(&a, &b, &c, &d), [hash_node(&a, &b), hash_node(&c, &d)]);
++    assert_eq!(hash_node(&a, &b), digest(&framed(domain::MERKLE_NODE, &[a, b].concat(), None)));
++}
+diff --git a/morps-snark/Cargo.toml b/morps-snark/Cargo.toml
+index 955af572cc1d23369447c0e9fbb88e1959ab3d26..faa223cd43361a25cbfc0a5d52a21b363f7c0a23 100644
+--- a/morps-snark/Cargo.toml
++++ b/morps-snark/Cargo.toml
+@@ -25,6 +25,7 @@ morps-field = { path = "../morps-field" }
+ rayon = "1.10"
+
+ [features]
++sha256-clear = ["morps-hash/sha256-clear"]
+ # The canned inputs at the pinned seed (`recursion::fixtures`), over
+ # morps-iop's (`keccak::region::fixtures`), for tests and examples.
+ fixtures = ["morps-core/testing", "morps-iop/testing"]
+diff --git a/morps-snark/examples/emit_fixtures.rs b/morps-snark/examples/emit_fixtures.rs
+index 116d0ac266eb7858445bc31a7a8aed4c7b8222be..f54c4811adbb4dbc07fbf1d7a7c0c2f51c55a101 100644
+--- a/morps-snark/examples/emit_fixtures.rs
++++ b/morps-snark/examples/emit_fixtures.rs
+@@ -1,3 +1,6 @@
++//! For the two separate builds that exercise the terminal clear fold,
++//! see docs/sha256-clear.md §2.
++//!
+ //! Emit differential fixtures for foreign interpreters
+ //! (`docs/verifier-artifact-format.md` §15): field-mul KATs, the level-lincheck
+ //! artifact, and per-case proof read-streams with the Rust verifier's
+@@ -229,6 +232,12 @@ fn lin_artifact(s: &mut String) {
+ }
+
+ fn main() {
++    if std::env::args().nth(1).as_deref() == Some("--fold-inputs") {
++        assert!(matches!(morps_hash::PROFILE, morps_hash::Profile::Sha3), "build the inputs with the default SHA3-256 profile");
++        fold_inputs();
++        return;
++    }
++
+     let mut s = String::from("{\n");
+
+     // Field-mul KATs.
+@@ -244,10 +253,16 @@ fn main() {
+     write!(s, "]\n}}\n").unwrap();
+
+     std::fs::create_dir_all("python/fixtures").expect("mkdir");
+-    std::fs::write("python/fixtures/fixtures.json", &s).expect("write fixtures");
+-    println!("python/fixtures/fixtures.json: {} bytes", s.len());
+-
+-    proof_files();
++    let path =
++        if matches!(morps_hash::PROFILE, morps_hash::Profile::Sha256Clear) { "python/fixtures/lin-sha256.json" } else { "python/fixtures/fixtures.json" };
++    std::fs::write(path, &s).expect("write fixtures");
++    println!("{path}: {} bytes", s.len());
++
++    if matches!(morps_hash::PROFILE, morps_hash::Profile::Sha256Clear) {
++        write_dir(FOLD_FINAL, vec![fold_final()]);
++    } else {
++        proof_files();
++    }
+ }
+
+ // ---- the proof files (`docs/proof-format.md` §9): the deployed proof,
+@@ -446,6 +461,17 @@ fn decide_dir(dir: &str, entries: &[ProofEntry]) {
+             .decide(&bytes, morps_decider::Expected { label: e.label, params: &[], state, role: role_of(&decider, e) })
+             .unwrap_or_else(|err| panic!("{path}: the decider refuses it: {err}"));
+         assert_eq!(decided.sponge.challenge(), e.after, "{path}: the decider's sponge is not the native verifier's");
++        if dir == FOLD_INPUTS || dir == FOLD_FINAL {
++            use morps_artifact::mode::Clear;
++            use morps_snark::testing::on_disk::{SEED, WorldProof, world};
++            let w = world(SEED);
++            let level = WorldProof::<Clear>::new(&w);
++            let outputs = &decided.run.outputs;
++            assert_eq!(outputs.len(), 25);
++            let acc = level.shape.accumulator_at(&w.cfg, outputs).expect("the level outputs");
++            decider.decide_claims(&w.cfg, &acc).expect("outgoing claims agree with the matrices");
++            std::fs::write(format!("{dir}/{}.outputs", e.name), F128::as_bytes(outputs)).expect("write verified outputs");
++        }
+         println!("{path}: decided from disk in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+     }
+ }
+@@ -457,12 +483,54 @@ fn decide_dir(dir: &str, entries: &[ProofEntry]) {
+ /// stream walked as [`deployed_file`]'s is. Returns the index entry, the
+ /// file, the artifact, and the CART files its tape names.
+ fn clear_file() -> Written {
++    use morps_artifact::mode::Clear;
++    use morps_snark::testing::on_disk::{SEED, on_disk_pads, world};
++    clear_entry("clear", on_disk_pads::<Clear>(&world(SEED)).files)
++}
++
++const FOLD_FINAL: &str = "python/fixtures/clear-sha256";
++const FOLD_INPUTS: &str = "python/fixtures/clear-sha3-inputs";
++const INPUT_NAMES: [&str; 2] = ["left", "right"];
++
++/// Prove two distinct children on identical matrices (docs/sha256-clear.md §2).
++fn fold_inputs() {
++    use morps_artifact::mode::Clear;
++    use morps_snark::testing::on_disk::{Inputs, SEED, on_disk_inputs, world};
++    let w = world(SEED);
++    let items = INPUT_NAMES
++        .iter()
++        .enumerate()
++        .map(|(i, name)| {
++            let inputs = Inputs::of(&w, 2 + i as u64);
++            clear_entry(name, on_disk_inputs::<Clear>(&w, &inputs).files)
++        })
++        .collect();
++    write_dir(FOLD_INPUTS, items);
++}
++
++/// Fold the two reference decisions. The clear level consumes claims, not
++/// proofs of child execution (docs/sha256-clear.md §2).
++fn fold_final() -> Written {
++    use morps_artifact::mode::Clear;
++    use morps_snark::testing::on_disk::{Inputs, SEED, WorldProof, on_disk_inputs, world};
++    let w = world(SEED);
++    let level = WorldProof::<Clear>::new(&w);
++    let mut inputs = Inputs::of(&w, 4);
++    inputs.children = INPUT_NAMES.map(|name| {
++        let raw = std::fs::read(format!("{FOLD_INPUTS}/{name}.outputs")).expect("run the default emitter with --fold-inputs first");
++        assert_eq!(raw.len(), 25 * morps_field::ELEM_BYTES);
++        let outputs: Vec<_> = raw.chunks_exact(morps_field::ELEM_BYTES).map(|x| F128::from_le_bytes(x.try_into().unwrap())).collect();
++        level.shape.accumulator_at(&w.cfg, &outputs).expect("the child outputs")
++    });
++    assert_ne!(inputs.children[0], inputs.children[1]);
++    clear_entry("clear", on_disk_inputs::<Clear>(&w, &inputs).files)
++}
++
++fn clear_entry(name: &str, files: morps_snark::testing::on_disk::OnDisk) -> Written {
+     use morps_artifact::artifact::Artifact;
+     use morps_artifact::file::ProofFile;
+     use morps_artifact::mode::Clear;
+-    use morps_snark::testing::on_disk::{LABEL, SEED, on_disk_pads, world};
+-
+-    let files = on_disk_pads::<Clear>(&world(SEED)).files;
++    use morps_snark::testing::on_disk::LABEL;
+     let art = Artifact::<Clear>::decode(&files.artifact).expect("the clear artifact decodes");
+     let shape = art.file_shape().expect("the file's shape");
+     let (header, file) = ProofFile::parse(&files.proof, &shape).expect("the clear file parses");
+@@ -471,7 +539,7 @@ fn clear_file() -> Written {
+     let key = &header.public;
+     let positions = walked_positions(&art.tape, &dims.0, Keyed::new(LABEL, key), &file, files.after, "clear");
+     let entry =
+-        ProofEntry { name: "clear".into(), label: LABEL, public: key.clone(), hash: files.hash, dims, positions, after: files.after, bytes: files.proof.len() };
++        ProofEntry { name: name.into(), label: LABEL, public: key.clone(), hash: files.hash, dims, positions, after: files.after, bytes: files.proof.len() };
+     (entry, files.proof, vec![files.artifact], files.carts)
+ }
+
+diff --git a/morps-snark/src/testing/on_disk.rs b/morps-snark/src/testing/on_disk.rs
+index 5eb27400b72bd21b6efdfe9779459e2c09e5d0e9..9156b2fe48d67916568ac4ff08f64afc22d57a1d 100644
+--- a/morps-snark/src/testing/on_disk.rs
++++ b/morps-snark/src/testing/on_disk.rs
+@@ -300,12 +300,21 @@ impl<M: crate::Draw<Pcs: Mode>> WorldProof<M> {
+ ///
+ /// If any step refuses: these are a test's preconditions.
+ pub fn on_disk_pads<M: crate::Draw<Pcs: Mode>>(w: &World) -> OnDiskPads {
++    on_disk_inputs::<M>(w, &Inputs::of(w, 2))
++}
++
++/// The same level and files as [`on_disk_pads`], with caller-supplied inputs.
++///
++/// # Panics
++///
++/// If the test level cannot be proved or verified.
++pub fn on_disk_inputs<M: crate::Draw<Pcs: Mode>>(w: &World, inputs: &Inputs) -> OnDiskPads {
+     let lv = WorldProof::<M>::new(w);
+     let artifact = lv.artifact(w);
+     let art = Artifact::<M>::decode(&artifact).expect("the artifact decodes");
+     let family = morps_artifact::family::Manifest::one(art.hash);
+     let key = family.key();
+-    let (acc, file) = lv.prove(w, &Inputs::of(w, 2), &key);
++    let (acc, file) = lv.prove(w, inputs, &key);
+     let read =
+         lv.with_ctx(w, |ctx| crate::verify::<M, _, _>(&lv.pcs, ctx, (&art.tape, &key), Keyed::new(LABEL, &key), &file)).expect("the native verifier accepts");
+     assert_eq!(read.acc, acc, "the native verifier's accumulator is the prover's");
+diff --git a/python/morpsa/cart.py b/python/morpsa/cart.py
+index 499109e40941ff14a61a4c5d6b8462a6133fbce8..47774de40459bab126ce1b6022086696067b3189 100644
+--- a/python/morpsa/cart.py
++++ b/python/morpsa/cart.py
+@@ -10,7 +10,7 @@ expression:
+     apply_transpose(w)    M^T w
+     mle_at(x, y)          M~(x, y), x[k] carrying row bit k
+     entry(i, j)           one entry, the reference the others are tested on
+-    content_hash()        docs/cart-format.md section 8, stock hashlib SHA3
++    content_hash()        docs/cart-format.md section 8, active digest (default SHA3-256)
+
+ with the costs of docs/cart-format.md sections 5 and 7, but for `Relabel`'s MLE, whose
+ default is the factored operation 3: this reader holds no factored vectors
+@@ -28,11 +28,11 @@ from Rust; `Frob` is the bit form over an in-file child; replication is the
+ matrix's, a node sees its local blocks only.
+ """
+
+-import hashlib
+ import struct
+ from collections import namedtuple
+
+ from . import f128
++from .digest import protocol_digest
+
+ MAGIC = b"CART"
+ VERSION_MAJOR = 5
+@@ -1227,7 +1227,7 @@ class Frob(Node):
+
+ class _HashSink:
+     def __init__(self, header):
+-        self.h = hashlib.sha3_256(HASH_DOMAIN + header)
++        self.h = protocol_digest(HASH_DOMAIN + header)
+
+     def update(self, b):
+         self.h.update(b)
+@@ -1331,7 +1331,7 @@ class Matrix:
+     def content_hash(self):
+         """SHA3-256 over the domain, then the canonical bytes (section 8)."""
+         if self._hash is None:
+-            self._hash = hashlib.sha3_256(HASH_DOMAIN + self.canonical_bytes()).digest()
++            self._hash = protocol_digest(HASH_DOMAIN + self.canonical_bytes()).digest()
+         return self._hash
+
+     def _check(self, got, want, what):
+@@ -1780,7 +1780,7 @@ class CartFile:
+
+     def digest(self):
+         """Plain SHA3-256 over the file."""
+-        return hashlib.sha3_256(self.data).digest()
++        return protocol_digest(self.data).digest()
+
+     def matrix_named(self, name):
+         for m in self.matrices:
+@@ -1910,7 +1910,7 @@ class MatrixStore:
+     def add(self, name, data):
+         stem = name.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+         if len(stem) == 64 and all(c in "0123456789abcdef" for c in stem):
+-            if hashlib.sha3_256(data).hexdigest() != stem:
++            if protocol_digest(data).hexdigest() != stem:
+                 raise MisnamedFile(name)
+         f = load(data)
+         for m in f.matrices:
+diff --git a/python/morpsa/digest.py b/python/morpsa/digest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..51e5648fca0c252a13e2a2a8e5118f9f99013146
+--- /dev/null
++++ b/python/morpsa/digest.py
+@@ -0,0 +1,21 @@
++"""Select the proof hash for an isolated verifier run, including CART identities."""
++
++import hashlib
++from contextlib import contextmanager
++from contextvars import ContextVar
++
++_backend = ContextVar("morps_digest", default=hashlib.sha3_256)
++
++
++def protocol_digest(data):
++    return _backend.get()(data)
++
++
++@contextmanager
++def sha256_clear():
++    """Use the standalone SHA-256 profile for the lifetime of a fresh decider."""
++    token = _backend.set(hashlib.sha256)
++    try:
++        yield
++    finally:
++        _backend.reset(token)
+diff --git a/python/morpsa/sponge.py b/python/morpsa/sponge.py
+index 54e762132c3237730cc21466f201e362b85046bd..97204289e5778d89a6b9ce1d474aadd56a2606bc 100644
+--- a/python/morpsa/sponge.py
++++ b/python/morpsa/sponge.py
+@@ -1,4 +1,7 @@
+-"""The transcript and the fresh-sponge hashes, with stock SHA3-256.
++"""The transcript and the fresh-sponge hashes, with stock SHA3-256 by default.
++
++For the standalone final fold, sha256_clear() selects SHA-256 over the
++same preimages (docs/sha256-clear.md section 1).
+
+ Ported from docs/hash-function.md (sections 3-5). The Keccak duplex exists
+ only in Rust: the transcript is a chain of SHA3-256 calls, each the
+@@ -8,9 +11,8 @@ computes each call with hashlib and implements no permutation.
+ morps_core::transcript's Framing and Transcript method for method.
+ """
+
+-import hashlib
+-
+ from . import f128
++from .digest import protocol_digest
+
+ RATE = 136
+
+@@ -142,7 +144,7 @@ def framed(domain: int, payload: bytes, salt: bytes = b"") -> bytes:
+
+ def fresh_hash(domain: int, payload: bytes, salt: bytes = b"") -> bytes:
+     """morps_hash::hash_leaf / hash_leaf_salted / hash_node / hash_cap."""
+-    return hashlib.sha3_256(framed(domain, payload, salt)).digest()
++    return protocol_digest(framed(domain, payload, salt)).digest()
+
+
+ # Transcript item framing tags (morps_core::transcript).
+@@ -231,7 +233,7 @@ class Sponge:
+         last = self.blocks[-1]
+         assert not any(last[self.absorb_pos :]), "a byte past the close"
+         msg = b"".join(bytes(b) for b in self.blocks[:-1]) + bytes(last[: self.absorb_pos])
+-        self.out = hashlib.sha3_256(msg).digest()
++        self.out = protocol_digest(msg).digest()
+         self.pending = False
+
+     def begin_call(self) -> None:

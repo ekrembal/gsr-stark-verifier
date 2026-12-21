@@ -1,0 +1,24 @@
+[package]
+name = "goat-whir-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+blake3 = "1"
+postcard = { version = "1", features = ["alloc"] }
+serde_json = "1"
+hex = "0.4"
+p3-field = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-symmetric = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-whir = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-sumcheck = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955", features = ["test-util"] }
+p3-challenger = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-commit = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-merkle-tree = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-binary-field = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-binary-pcs = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-blake3 = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-air = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-keccak-air = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }
+p3-multi-stark = { git = "https://github.com/Plonky3/Plonky3", rev = "ca4da2daa2e0dfdd31419af5c870813083398955" }

@@ -95,9 +95,12 @@ def lock_successor(leaf_hash):
     )
 
 
-def optimize(script):
+def optimize(script, *, include_bodies=False):
     """Extract disjoint repeated instruction windows in batches using the shared macro encoder."""
     m = compress.Compressor(script, 1)
+    if include_bodies:
+        # The MiniVM fold and polynomial macros share arithmetic subroutines.
+        m.seqs.update(enumerate(m.old_bodies))
     for n in [8, 5, 3, 2] * 4:
         available = 253 - m.n_old - len(m.new)
         if not available:
@@ -123,6 +126,8 @@ def optimize(script):
             available -= 1
             if available <= 0 or len(m.new) % 16 == 0:
                 break
+    if include_bodies:
+        m.old_bodies = [m.seqs.pop(i) for i in range(m.n_old)]
     encoded = m.assemble()[0]
     assert compress.unroll(encoded) == compress.unroll(script)
     return encoded

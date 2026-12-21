@@ -1,0 +1,30 @@
+{
+  "node_commit": "ad6c16ff0214014023ff2a81504048a8850a1c1c",
+  "proof_bytes": 23242,
+  "proof_sha256": "5d0fcb7e5d8a0bb2414be46b69d3e540c5cc5846f9fc62f372673cd0a5446df9",
+  "statement_hex": "631de153c050c1dbac03f6b90bd4caf20e12655ed7ea6b068cf8b40f11aa0022000000000000000001000000000000000800000000000000363230322048434215000000000000002200000000000000ca02000000000000ecdfa02a0831aec74af56fe4d9af7c00c7475e4e32b4d3008d482240e6565b000509f090728c5f00",
+  "funding_script_pubkey": "51201cd5306d883521430c799298050ee8ec82636784a18f162ad6b9037b9cfc74ef",
+  "script_bytes_before_window_compression": 42274,
+  "transaction_weight": 44575,
+  "budget": 445250000,
+  "varops": 368083878,
+  "unrolled_bytes": 593012,
+  "macro_references": 55163,
+  "peak_entries": 1311,
+  "peak_payload_bytes": 90584,
+  "peak_element_bytes": 3105,
+  "sha256_calls": 422,
+  "script_bytes": 18085,
+  "script_sha256": "19ca3bb2616f59dbe72e6db814ec68d2437a6e0f5265a89bf9c1562f82c37e11",
+  "witness_items": 74,
+  "witness_payload_bytes": 25928,
+  "limits": {
+    "standard_weight": true,
+    "varops": true,
+    "unrolled": true,
+    "stack": true,
+    "element": true,
+    "no_op_success": true,
+    "verified": true
+  }
+}
